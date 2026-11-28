@@ -91,3 +91,4 @@ Production is https://es.ophag.us, served via kamal-proxy behind a Cloudflare Tu
 - Kamal builds from the committed HEAD, so commit before deploying. Uncommitted changes aren't included.
 - `bin/docker-entrypoint` runs `db:prepare` on boot, so migrations apply on deploy.
 - Pushing to GitHub does not deploy. There's no CI. Deploy with `bin/deploy`.
+- `bin/deploy` wraps the deploy in a GitHub deployment (`production`, ref `main`), which is what Cue reads for this repo's light (`.cue.yml`). A bare `kamal deploy` or `kamal rollback` leaves none.
