@@ -5,7 +5,7 @@ Personal recipe management app. Rails 8.1 on Ruby 4.0, SQLite, Haml, Turbo 8 wit
 ## Commands
 
 ```bash
-bin/dev                  # Dev server: http://esophagus.localhost:3021
+bin/dev                  # Dev server by hand, on port 3021; pitchfork serves it at http://esophagus.localhost:8088
 bin/rails test           # Model tests only; thin coverage, so also check pages in the running app
 bin/ci                   # rubocop, haml-lint and the tests, then the signoff status on HEAD
 bundle exec rubocop      # Lint (config is permissive)
@@ -19,7 +19,7 @@ kamal console            # Production Rails console
 
 ## Dev server
 
-The dev server is often already running. Check `http://esophagus.localhost:3021/up` before starting another. The port is fixed in `bin/dev`. Other apps on this machine use other ports: vocal holds 3000 and its worktrees 3001–3014, and stardate is on 3020. A bare `localhost:3000` is not this app.
+pitchfork usually has the dev server running at `http://esophagus.localhost:8088`: check `/up` there before starting another. `bin/dev` by hand serves on port 3021.
 
 Every page except `/login` and the public cookbook/recipe pages needs the encrypted `user_id` cookie. Without it you get a redirect to `/login`.
 
@@ -46,20 +46,18 @@ Every page except `/login` and the public cookbook/recipe pages needs the encryp
 
 **URL shortcuts:** `/r/123` is the authenticated recipe path.
 
-**Counter cache:** `Cook` uses `counter_cache: :cooks_count`. Never set it manually. Bulk deletes (`delete_all`) bypass callbacks and break the cache.
+**Counter cache:** `Cook` uses `counter_cache: :cooks_count`. Never set it manually. Bulk deletes (`delete_all`) bypass callbacks and break the cache. Deleting a cook exists only to undo a misclicked recent one, so the delete control stays on the Recent row: none on history views, and no density traded for it.
 
 **Rich text:** Recipe instructions are Action Text, edited with Lexxy. Image variants need `ruby-vips` in the Gemfile, because image_processing 2.x no longer pulls it in.
 
 **Writing recipes:** `docs/recipe-format.md` is the format for instructions: mise-grouped ingredients, quantities in the steps, timing chips, books, photos, and pushing to production. Read it before writing or rewriting a recipe.
 
 **Styles:** "Market day", chosen on the design canvas at https://claude.ai/artifact/Jxo261hiBXYhkLg97jjwBX (rows D, F3/F4 and H are the spec).
-- **Scales:** sizes, radii and tracking come from the scale tokens in `tokens.css`, shared with dashboard and stardate. A value off the scale is a scale change, not a one-off.
+- **Scales:** sizes, radii and tracking come from the scale tokens in `tokens.css`, shared with dashboard and stardate.
 - **Colour:** a green-tinted daylight ground, white `.panel`s with 16px radius, and ink UI, with dark mode following the device. Tomato (`--accent`) is the only accent. Section hues come from `Section.hue_class_for` (12 oklch hues, first section unmarked). Favorite is font weight, not colour.
 - **Type:** Schibsted Grotesk for everything and Fragment Mono for counts and dates, self-hosted from `app/assets/fonts`. A new font file needs a server restart (`touch tmp/restart.txt`) before Propshaft fingerprints its `url()`.
 - **Pages:** pages render inside `main.page` (`content_for :page_class, 'page--narrow'` for forms) and open with `page_header`. The recipe body picks a treatment from `recipe_body_kind`: structured markup (an `ol`) gets ingredients beside directions via CSS only, while prose, link-only and book recipes read as one column or a source panel.
-- **Styleguide:** `/styleguide` shows every shared pattern, so add new ones there.
-
-**JavaScript:** Pin packages with `bin/importmap pin <pkg>`, which downloads into `vendor/javascript`. No CDN pins.
+- **Use:** the index is used mostly on a phone. The calendar is rarely used and isn't optimised. Declined along the way: photos in the index, a forgotten-favorites callout, a bottom tab bar.
 
 ## Turbo 8 Patterns
 
@@ -92,4 +90,3 @@ Production is https://es.ophag.us, served via kamal-proxy behind a Cloudflare Tu
 - Kamal builds from the committed HEAD, so commit before deploying. Uncommitted changes aren't included.
 - `bin/docker-entrypoint` runs `db:prepare` on boot, so migrations apply on deploy.
 - Pushing to GitHub does not deploy. Deploy with `bin/deploy`. `bin/ci` runs rubocop, haml-lint and the tests here, and posts the `signoff` status Cue lands a PR on.
-- `bin/deploy` wraps the deploy in a GitHub deployment (`production`, ref `main`), which is what Cue reads for this repo's light (`.cue.yml`). A bare `kamal deploy` or `kamal rollback` leaves none.
