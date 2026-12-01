@@ -43,3 +43,6 @@ yarn-debug.log*
 # Ignore key files for decrypting credentials and more.
 /config/*.key
 
+
+# Claude Code worktrees, where a build works on its branch
+/.claude/worktrees/

@@ -7,6 +7,7 @@ Personal recipe management app. Rails 8.1 on Ruby 4.0, SQLite, Haml, Turbo 8 wit
 ```bash
 bin/dev                  # Dev server: http://esophagus.localhost:3021
 bin/rails test           # Model tests only; thin coverage, so also check pages in the running app
+bin/ci                   # rubocop, haml-lint and the tests, then the signoff status on HEAD
 bundle exec rubocop      # Lint (config is permissive)
 bundle exec haml-lint app/views
 bin/deploy               # git push origin main && kamal deploy
@@ -90,5 +91,5 @@ Production is https://es.ophag.us, served via kamal-proxy behind a Cloudflare Tu
 
 - Kamal builds from the committed HEAD, so commit before deploying. Uncommitted changes aren't included.
 - `bin/docker-entrypoint` runs `db:prepare` on boot, so migrations apply on deploy.
-- Pushing to GitHub does not deploy. There's no CI. Deploy with `bin/deploy`.
+- Pushing to GitHub does not deploy. Deploy with `bin/deploy`. `bin/ci` runs rubocop, haml-lint and the tests here, and posts the `signoff` status Cue lands a PR on.
 - `bin/deploy` wraps the deploy in a GitHub deployment (`production`, ref `main`), which is what Cue reads for this repo's light (`.cue.yml`). A bare `kamal deploy` or `kamal rollback` leaves none.
