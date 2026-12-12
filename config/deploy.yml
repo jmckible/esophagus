@@ -19,6 +19,7 @@ registry:
 
 env:
   secret:
+    - ANTHROPIC_API_KEY
     - RAILS_MASTER_KEY
 
 aliases:
