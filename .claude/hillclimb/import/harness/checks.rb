@@ -24,8 +24,9 @@ module ImportEval
     RANGE_JOIN = /#{SP}*(?:-|–|—|to)#{SP}*/
     # Canonical unit for each spelling; the single letters are the house's
     # own (T a tablespoon, t a teaspoon) and so are case-sensitive. Count
-    # units stay distinct (2 cloves is not 2 heads); a bare count ("2 eggs")
-    # is compatible with any of them.
+    # units stay distinct (2 cloves is not 2 heads), with a few aliases (a
+    # stalk, stick or rib of celery; a sprig or stem); a bare count ("2
+    # eggs") is compatible with any of them.
     MEASURED = {
       'c' => /(?i:cups?)|[cC]\.?/, 'T' => /(?i:tablespoons?|tbsps?\.?|tbs\.?)|TB\.?|T\.?/,
       't' => /(?i:teaspoons?|tsps?\.?)|t\.?/, 'ml' => /(?i:milliliters?|millilitres?|ml\.?)/,
@@ -34,10 +35,12 @@ module ImportEval
       'oz' => /(?i:ounces?|oz\.?)/, 'lb' => /(?i:pounds?|lbs?\.?)/
     }.freeze
     COUNTS = {
-      'clove' => /cloves?/, 'can' => /cans?/, 'package' => /packages?|pkgs?\.?|packets?|envelopes?/, 'stick' => /sticks?/,
-      'bunch' => /bunch(?:es)?|bundles?/, 'sprig' => /sprigs?/, 'slice' => /slices?/, 'head' => /heads?/, 'stalk' => /stalks?/,
-      'jar' => /jars?/, 'bag' => /bags?/, 'pinch' => /pinch(?:es)?/, 'dash' => /dash(?:es)?/, 'piece' => /pieces?/,
-      'knob' => /knobs?/, 'ear' => /ears?/, 'fillet' => /fillets?/, 'link' => /links?/
+      'clove' => /cloves?/, 'can' => /cans?|tins?/, 'package' => /packages?|pkgs?\.?|packets?|envelopes?/,
+      'stalk' => /stalks?|sticks?|ribs?/, 'bunch' => /bunch(?:es)?|bundles?/, 'sprig' => /sprigs?|stems?/, 'slice' => /slices?/,
+      'head' => /heads?/, 'heart' => /hearts?/, 'jar' => /jars?/, 'bag' => /bags?/, 'pinch' => /pinch(?:es)?/, 'dash' => /dash(?:es)?/,
+      'piece' => /pieces?/, 'knob' => /knobs?/, 'ear' => /ears?/, 'fillet' => /fillets?/, 'link' => /links?/, 'strip' => /strips?/,
+      'leaf' => /leaf|leaves/, 'sheet' => /sheets?/, 'bulb' => /bulbs?/, 'wedge' => /wedges?/, 'pod' => /pods?/,
+      'container' => /containers?|tubs?/, 'bottle' => /bottles?/, 'box' => /box(?:es)?/, 'loaf' => /loaf|loaves/, 'block' => /blocks?/
     }.transform_values { /(?i:#{it.source})/ }.freeze
     UNITS = MEASURED.merge(COUNTS).merge(
       'dimension' => /(?i:inch(?:es)?|in\.|cm|mm|centimeters?|millimeters?)|"|″/,
@@ -47,13 +50,20 @@ module ImportEval
     COUNT_WORD = /(?<![[:alpha:]])(?:#{COUNTS.values.map(&:source).join('|')})(?![[:alpha:]])/
     QTY  = /(?<lo>#{NUM})(?:#{RANGE_JOIN}(?<hi>#{NUM}))?/
     MENTION = /#{QTY}(?:(?<hyphen>#{SP}*-#{SP}*)|#{SP}*)#{UNIT}?/
-    # A parenthetical with a use of its own ("2 T for dusting") is an amount
-    # of its own, not another form of the line's amount.
-    OWN_USE = /\b(?:for|plus|divided|reserved|more|additional|extra|dusting|garnish|serving|topping)\b/i
+    # What a parenthetical may hold besides amounts and still be another
+    # form of the line's amount: "(about 2 cups)", "(4 ounces/113 grams)",
+    # "(120 g, divided)", divided marking a split of the same amount.
+    RESTATING = %r{\A(?:about|approximately|or|divided|total|[/,;~]|#{SP})*\z}io
+    # Words before a count that make it part of the amount ("…, about 4
+    # heads"), and words that make it preparation ("cut into 8 wedges").
+    AMOUNT_BEFORE = /(?:\babout|\bapproximately|\bor|\bplus|~)#{SP}*\z/io
+    PREP_BEFORE   = /\b(?:in|into)#{SP}*\z/io
+    SEARCH_LIMIT  = 20_000
 
-    # leading: before the line's first comma outside parentheses, where an
-    # ingredient line keeps its amount ("cut into 8 wedges" comes after), or
-    # offered as an alternative ("…, or 1–2 anchovies").
+    # leading: part of the line's amount rather than its preparation: before
+    # the first comma outside parentheses, or restated or added after it
+    # ("…, about 4 pounds", "…, or 1–2 anchovies", "…, plus 3 eggs"), and in
+    # either case not "into 8 wedges".
     Mention = Data.define(:lo, :hi, :unit, :hyphen, :start, :stop, :paren, :before, :leading) do
       def value = hi ? [lo, hi] : lo
       def measured? = MEASURED.key?(unit)
@@ -72,6 +82,7 @@ module ImportEval
       head heaping inch into jar kg knob large lb level link medium minced more needed optional organic other ounce package
       packed packet peeled piece pinch pint plus pound purpose quality quart room roughly rounded scant serving sharp shredded
       sliced slice small sprig stalk stick such taste tablespoon tbsp teaspoon temperature the thinly tsp virgin warm whole with
+      heart rib stem strip leaf leave sheet bulb wedge pod tin tub bottle box loaf loave block
     ].to_set.freeze
 
     module_function
@@ -154,8 +165,9 @@ module ImportEval
       build  = lambda do |lo, hi, unit, hyphen, start, stop|
         paren = inside.(start, stop)
         unit ||= count_unit_after(text, stop, paren && parens[paren].last) unless hyphen
-        before = text[0...start]
-        Mention.new(lo:, hi:, unit:, hyphen:, start:, stop:, paren:, before:, leading: start < comma || before.match?(/\bor#{SP}*\z/o))
+        before  = text[0...start]
+        leading = (start < comma || before.match?(AMOUNT_BEFORE)) && !before.match?(PREP_BEFORE)
+        Mention.new(lo:, hi:, unit:, hyphen:, start:, stop:, paren:, before:, leading:)
       end
       text.to_enum(:scan, MENTION).each_with_object([]) do |_, found|
         m = Regexp.last_match
@@ -218,28 +230,43 @@ module ImportEval
     # alternatives (an alternative being amounts that must all appear):
     # "2 cups (220 grams)" is one slot, found by 2 c or by 220 g; "1 (14-ounce)
     # can" is one slot needing both 1 can and 14 oz; "2 tablespoons plus 1½
-    # tsp" and "1 cup (2 T for dusting)" are two slots each. Sizes in inches
-    # and temperatures are not amounts.
+    # tsp" and "1 cup (2 T to coat the pan)" are two slots each. Sizes in
+    # inches, temperatures and preparation counts are not amounts.
     def slots(line)
       spans   = line.to_s.tr('⁄', '/').to_enum(:scan, /\([^()]*\)/).map { Regexp.last_match.offset(0) }
       all     = mentions(line)
       groups  = all.select(&:paren).group_by(&:paren)
-      own_use = groups.select { |index, _| line[spans[index].first...spans[index].last].match?(OWN_USE) }
-      separate = own_use.values.map { |group| alternatives(line, group) }
-      outside = all.select { it.paren.nil? && it.amount? }
+      kinds   = groups.to_h { |index, group| [index, paren_kind(line, spans[index], group)] }
+      separate = groups.select { |index, _| kinds[index] == :own }.values.map { |group| alternatives(line, group) }
+      outside = all.select { it.paren.nil? && it.amount? && (it.measured? || it.leading) }
       main    = outside.first
       return clean(separate) unless main
 
       follows = ->(mention) { line[main.stop...mention.start].to_s }
       size    = outside[1] if main.count? && outside[1]&.hyphen && follows.(outside[1]).match?(/\A#{SP}*\z/o)
-      forms   = groups.except(*own_use.keys).values
+      forms   = groups.select { |index, _| kinds[index] == :restated }.values
       sized   = forms.find { |g| main.count? && size.nil? && follows.(g.first).match?(/\A#{SP}*\(#{SP}*\z/o) && g.any?(&:measured?) }
       main_alternatives = sized ? alternatives(line, sized).map { [main, *it] } : [[main, *size]]
-      restating = ->(g) { g.any? { it.measured? || (it.count? && it.unit) } || line[spans[g.first.paren].first..].match?(/\A\(#{SP}*(?:about|approximately|or|from)\b/io) }
-      restated = (forms - [sized]).select(&restating).flat_map { alternatives(line, it) }
+      restated = (forms - [sized]).flat_map { alternatives(line, it) }
       rest = outside.drop(size ? 2 : 1)
-      linked, own = rest.partition { it.before.match?(/(?:about|or|approximately)#{SP}*\z/o) }
+      linked, own = rest.partition { it.before.match?(/(?:about|or|approximately|~)#{SP}*\z/o) }
       clean([main_alternatives + restated + linked.map { [it] }, *own.map { [[it]] }, *separate])
+    end
+
+    # :restated when a parenthetical is nothing but the line's amount again,
+    # :own when it carries a measured amount with anything else ("2 T to coat
+    # the pan"), and :ignored for a note holding only a count ("(serves 4)").
+    def paren_kind(line, span, group)
+      inner = line[span.first...span.last].dup
+      group.sort_by { -it.start }.each { |m| inner[(m.start - span.first)...(m.stop - span.first)] = ' ' }
+      rest = inner[1...-1].gsub(COUNT_WORD, ' ')
+      if group.any?(&:measured?)
+        rest.match?(RESTATING) ? :restated : :own
+      elsif (group.any?(&:unit) && rest.match?(RESTATING)) || inner.match?(/\A\(#{SP}*(?:about|approximately|or|from)\b/io)
+        :restated
+      else
+        :ignored
+      end
     end
 
     def clean(slots) = slots.map { |alts| alts.map { it.select(&:amount?) }.reject(&:empty?) }.reject(&:empty?)
@@ -252,13 +279,13 @@ module ImportEval
 
     # Of the amounts in the source ingredient lines, the share the output's
     # ingredient list carries on a line for the same ingredient, in a
-    # compatible unit; each output amount satisfies one source amount. Lines
-    # naming the ingredient exactly are tried before lines that only share a
-    # word with it, and the slots with the fewest candidate lines go first,
-    # so the result doesn't depend on the output's order. An amount split
-    # across lines counts when two or three amounts of one ingredient add up
-    # to it. On a matched line, an amount the source doesn't give, or one
-    # that contradicts it, counts against the score.
+    # compatible unit; each output amount satisfies one source amount. Which
+    # line satisfies which amount is an assignment that satisfies the most,
+    # then prefers lines naming the ingredient exactly and agreeing with the
+    # line's restated forms, so it doesn't depend on the output's order. An
+    # amount split across lines counts when two or three amounts of one
+    # ingredient add up to it. On a matched line, an amount the source
+    # doesn't give, or one that contradicts it, counts against the score.
     # Returns [score, notes, unmatched], or nil when the source lines carry no
     # amounts; unmatched is the number of output lines with a measured amount
     # for no source amount, reported beside the score rather than in it,
@@ -268,15 +295,9 @@ module ImportEval
       wanted  = source_lines.flat_map { |line| slots(line).map { { line:, name: name(line), alternatives: it } } }
       return if wanted.empty?
 
-      wanted.each do |slot|
-        slot[:exact]   = outputs.select { slot[:name].any? && it[:name] == slot[:name] }
-        slot[:related] = outputs.select { same_ingredient?(slot[:name], it[:name]) }.sort_by { [(it[:name] ^ slot[:name]).size, it[:index]] }
-      end
-      %i[exact related].each do |pool|
-        wanted.each_with_index.reject { |slot, _| slot[:found] }.sort_by { |slot, i| [slot[pool].size, i] }.each do |slot, _|
-          slot[:found] = take_exact(slot, slot[pool])
-        end
-      end
+      wanted.each { |slot| slot[:related] = outputs.select { same_ingredient?(slot[:name], it[:name]) } }
+      assign(wanted)
+      wanted.select { it[:assigned] }.each { |slot| slot[:found] = slot[:assigned][:agreement].all? ? true : :contradicted }
       wanted.reject { it[:found] }.each { |slot| slot[:found] = take_sum(slot) }
 
       matched   = wanted.flat_map { it[:related] }.uniq { it[:index] }
@@ -291,20 +312,75 @@ module ImportEval
       [score.round(3), notes, unmatched.size]
     end
 
-    # true, :contradicted, or nil. The first candidate line carrying a whole
-    # alternative wins; the slot's other forms on that line (a restated
-    # amount, a count beside a weight) are consumed with it, and any that
-    # disagrees with the source contradicts it.
-    def take_exact(slot, candidates)
-      candidates.each do |out|
-        slot[:alternatives].each do |alternative|
-          picks = pick(out, alternative) or next
-          out[:used].merge(picks)
-          verdicts = (slot[:alternatives] - [alternative]).flatten.map { contradicts?(out, it) }
-          return verdicts.any? ? :contradicted : true
+    # Each slot's options: a line for the same ingredient carrying a whole
+    # alternative; the mentions it uses, which include the slot's other
+    # forms on that line (a restated amount, a count beside a weight), so one
+    # line's "1 t (5 ml)" can't serve two source lines; whether each of
+    # those forms agrees with the source; and how far the line's name is
+    # from the slot's.
+    def options(slot)
+      slot[:related].flat_map do |out|
+        slot[:alternatives].filter_map do |alternative|
+          taken = pick(out, alternative) or next
+          agreement = []
+          (slot[:alternatives] - [alternative]).flatten.each do |form|
+            free  = out[:mentions].each_index.reject { |i| taken.include?(i) || (out[:mentions][i].count? && !out[:mentions][i].leading) }
+            index = free.find { out[:mentions][it].matches?(form) } || free.find { out[:mentions][it].compatible?(form) } or next
+            taken += [index]
+            agreement << out[:mentions][index].matches?(form)
+          end
+          { out:, alternative:, uses: taken.map { [out[:index], it] }.to_set, agreement:,
+            cost: (out[:name] ^ slot[:name]).size, fit: agreement.sum { it ? 1 : -1 } }
+        end
+      end.sort_by { [it[:cost], -it[:fit], it[:out][:index]] }
+    end
+
+    # Within each group of slots competing for the same amounts, the
+    # assignment satisfying the most slots, then the closest names, then the
+    # best agreement; an exhaustive search, bounded by SEARCH_LIMIT steps.
+    def assign(wanted)
+      wanted.each { it[:options] = options(it) }
+      competing(wanted.select { it[:options].any? }).each do |group|
+        search(group).each do |slot, option|
+          slot[:assigned] = option
+          option[:out][:used].merge(option[:uses].map(&:last))
         end
       end
-      nil
+    end
+
+    def competing(slots)
+      parent = slots.each_index.to_a
+      root   = ->(i) { parent[i] == i ? i : (parent[i] = root.(parent[i])) }
+      owner  = {}
+      slots.each_with_index do |slot, i|
+        slot[:options].flat_map { it[:uses].to_a }.uniq.each do |use|
+          owner.key?(use) ? parent[root.(i)] = root.(owner[use]) : owner[use] = i
+        end
+      end
+      slots.each_index.group_by { root.(it) }.values.map { |ids| ids.map { slots[it] } }
+    end
+
+    def search(group)
+      order = group.sort_by { it[:options].size }
+      best  = { score: [-1, 0, 0], picks: [] }
+      steps = 0
+      walk = lambda do |i, taken, picks, count, cost, fit|
+        steps += 1
+        return if steps > SEARCH_LIMIT || count + (order.size - i) < best[:score][0]
+        if i == order.size
+          best = { score: [count, -cost, fit], picks: picks.dup } if ([count, -cost, fit] <=> best[:score]).positive?
+          return
+        end
+        order[i][:options].each do |option|
+          next if option[:uses].intersect?(taken)
+          picks << [order[i], option]
+          walk.(i + 1, taken | option[:uses], picks, count + 1, cost + option[:cost], fit + option[:fit])
+          picks.pop
+        end
+        walk.(i + 1, taken, picks, count, cost, fit)
+      end
+      walk.(0, Set.new, [], 0, 0, 0)
+      best[:picks]
     end
 
     def pick(out, alternative)
@@ -313,14 +389,6 @@ module ImportEval
         index = free.find { out[:mentions][it].key == form.key } || free.find { out[:mentions][it].matches?(form) } or return
         picks << index
       end
-    end
-
-    def contradicts?(out, form)
-      free = out[:mentions].each_with_index.reject { |m, i| out[:used].include?(i) || (m.count? && !m.leading) }
-      same = free.find { |m, _| m.matches?(form) } || free.find { |m, _| m.compatible?(form) }
-      return false unless same
-      out[:used] << same.last
-      !same.first.matches?(form)
     end
 
     # Two or three amounts, on lines that name one ingredient between them,

@@ -19,6 +19,11 @@ module ImportEval
     MIN_PAIRS  = 10
     RESAMPLES  = 2_000
     STATES     = ['completed', 'judge outstanding', 'Format failed', 'harness error', 'never started'].freeze
+    RECALL_NOTE = 'Quantity recall is a heuristic diagnostic: it flags candidate amount errors for a person to look at. It is not the fidelity ' \
+                  'verdict (that is the judge\'s quantity_fidelity) and never on its own a reason to pick a winner. Known blind spots: amounts the source ' \
+                  'gives only in its method, spelled-out counts ("two eggs"), and unit synonyms outside its alias table.'
+    TRACES_NOTE = 'traces/ holds each cell\'s request and reply for reading. They are diagnostic only: nothing is scored from them, and they ' \
+                  'aren\'t checked against the manifest.'
     FAILED_RULE = 'A cell whose Format call failed scores 0 on detection, and on a page with a recipe also on usable import, shape, raw shape, ' \
                   'section and quantity recall where the case has them, and on every judge item except mise, quantities in steps and timing, ' \
                   'which score 0 only when some judged cell of that case (in either arm, when comparing) found them applicable. ' \
@@ -27,6 +32,8 @@ module ImportEval
     module_function
 
     def digest(identity) = Digest::SHA256.hexdigest(JSON.generate(identity.to_h.sort.to_h))
+
+    def requests_digest(requests) = Digest::SHA256.hexdigest(requests.to_h.sort.to_json)
 
     def read_jsonl(path) = File.exist?(path) ? File.readlines(path).reject(&:blank?).map { JSON.parse(it) } : []
 
@@ -41,8 +48,10 @@ module ImportEval
     end
 
     # Everything in the directory that wasn't made under its manifest: a
-    # populated directory without one, or any output, row, error or judge
-    # record with another digest or request, or a row outside the grid.
+    # manifest whose digests don't match its own fields, a populated
+    # directory without one, or any output, row, error or judge record with
+    # another digest, request, case or rep, or outside the grid. Traces are
+    # diagnostic only and aren't checked.
     def artifact_problems(dir, manifest = run_config(dir))
       rows    = read_jsonl(File.join(dir, 'results.jsonl'))
       errors  = read_jsonl(File.join(dir, 'errors.jsonl'))
@@ -53,23 +62,32 @@ module ImportEval
         return ["#{File.basename(dir)} holds results but no run.json"]
       end
 
+      problems = []
+      problems << 'the manifest digest does not match its identity' unless digest(manifest['identity']) == manifest['digest']
+      problems << 'the manifest requests digest does not match its requests' unless requests_digest(manifest['requests']) == manifest['requests_digest']
       grid = manifest['grid'].to_a.to_set
-      want = ->(record) { record['digest'] == manifest['digest'] && record['request_sha'] == manifest.dig('requests', record['prompt_id']) }
-      problems = rows.reject(&want).map { "row #{it['prompt_id']} rep#{it['rep']} is from another run" }
-      problems += rows.reject { grid.include?([it['prompt_id'], it['rep']]) }.map { "row #{it['prompt_id']} rep#{it['rep']} is outside the grid" }
-      problems += errors.reject(&want).map { "error #{it['prompt_id']} rep#{it['rep']} is from another run" }
-      outputs.each do |path|
-        id = File.basename(path, '.json').sub(/_rep\d+\z/, '')
-        record = JSON.parse(File.read(path))
-        problems << "output #{File.basename(path)} is from another run" unless want.(record.merge('prompt_id' => id))
+      problems += grid.map(&:first).uniq.reject { manifest['requests'].to_h.key?(it) }.map { "#{it} is in the grid with no request" }
+      check = lambda do |label, record|
+        cell = [record['prompt_id'], record['rep']]
+        next "#{label} is from another run" unless record['digest'] == manifest['digest'] && record['request_sha'] == manifest.dig('requests', record['prompt_id'])
+        "#{label} is outside the grid" unless grid.include?(cell)
       end
-      judged.each { |path| problems << "judge record #{File.basename(path)} is from another run" unless JSON.parse(File.read(path))['digest'] == manifest['digest'] }
-      problems.uniq
+      problems += rows.filter_map { check.("row #{it['prompt_id']} rep#{it['rep']}", it) }
+      problems += errors.filter_map { check.("error #{it['prompt_id']} rep#{it['rep']}", it) }
+      (outputs + judged).each do |path|
+        record = JSON.parse(File.read(path))
+        label  = "#{File.basename(File.dirname(path)) == 'judge' ? 'judge record' : 'output'} #{File.basename(path)}"
+        named  = File.basename(path, '.json')
+        next problems << "#{label} names #{record['prompt_id']} rep#{record['rep']}" unless named == "#{record['prompt_id']}_rep#{record['rep']}"
+        problems << check.(label, record)
+      end
+      problems.compact.uniq
     end
 
-    # { case => mise/quantities_in_steps/timing items some judged cell of it found applicable }
+    # { case => mise/quantities_in_steps/timing items some judged cell of it
+    # found applicable }, from the judge's own verdicts only.
     def applicable_items(*row_sets)
-      row_sets.flatten.select { it['status'] == 'ok' }.group_by { it['prompt_id'] }.transform_values do |rows|
+      row_sets.flatten.select { it['status'] == 'ok' && it['judged'] == true }.group_by { it['prompt_id'] }.transform_values do |rows|
         NA_ALLOWED.select { |item| rows.any? { !it['grade'][item].nil? } }.to_set
       end
     end
@@ -109,7 +127,9 @@ module ImportEval
         if row
           status[row['status'] == 'ok' ? 'completed' : 'judge outstanding'] << cell
           recovered << cell if errs.any? { it['phase'] == 'format' }
-          row
+          unjudged = judged && row['status'] == 'ok' && row['judged'] == false && row['meta']&.dig('recipe_found') == false && ImportEval.find(row['prompt_id'])[:kind] != 'none'
+          next row unless unjudged
+          row.merge('grade' => row['grade'].merge(NA_ALLOWED.to_h { [it, (0 if applicable[row['prompt_id']]&.include?(it))] }))
         elsif errs.empty?
           status['never started'] << cell
           nil
@@ -210,7 +230,7 @@ module ImportEval
           next if verdict['verdict'] == 'na'
           checked += 1
           fragments = normalise(verdict['cited']).split(/…|\.\.\./).map { it.strip.delete_prefix('"').delete_suffix('"').strip }.reject(&:empty?)
-          next if fragments.all? { haystack.include?(it) }
+          next if fragments.any? { it.match?(/[[:alnum:]]/) } && fragments.all? { haystack.include?(it) }
           missing << "#{File.basename(path, '.json')} #{item}: #{verdict['cited'].to_s.truncate(90)}"
         end
       end
@@ -241,6 +261,7 @@ module ImportEval
              "input #{ident['input']}, effort #{ident['effort']}, backend #{ident['backend']} (fallbacks #{ident['fallbacks']}), judge #{ident['judge'] ? ident['judge_model'] : 'off'}"
       out << "Run #{data[:config]['digest'].to_s[0, 12]}: grader #{ident['grader'].to_s[0, 12]}, judge #{ident['judge'].to_s[0, 12]}, harness #{ident['harness'].to_s[0, 12]}, " \
              "requests #{data[:config]['requests_digest'].to_s[0, 12]} over #{data[:config]['requests'].to_h.size} cases"
+      out << RECALL_NOTE << TRACES_NOTE
       out << 'Cells:'
       STATES.each do |state|
         list = data[:cells][state]

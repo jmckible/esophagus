@@ -14,9 +14,13 @@ class ImportEvalRunsTest < Minitest::Test
                'fallbacks' => 'n/a', 'judge' => 'j', 'judge_model' => 'claude-fable-5-2', 'grader' => 'g', 'harness' => 'h' }.freeze
   CASES    = ImportEval::CASES.select { it[:kind] == 'recipe' }.first(12).map { it[:id] }.freeze
 
-  def setup = @root = Dir.mktmpdir('import-eval-test-')
+  def setup
+    @root = Dir.mktmpdir('import-eval-test-')
+  rescue SystemCallError, ArgumentError => e
+    flunk "These tests build variant directories in a temp directory and can't make one (#{e.message}). Set TMPDIR to a writable directory."
+  end
 
-  def teardown = FileUtils.rm_rf(@root)
+  def teardown = (FileUtils.rm_rf(@root) if @root)
 
   # A variant directory; rows are [case, rep, status, grade] (grade merged
   # over a passing programmatic grade).
@@ -25,10 +29,12 @@ class ImportEvalRunsTest < Minitest::Test
     FileUtils.mkdir_p [File.join(dir, 'outputs'), File.join(dir, 'judge')]
     digest   = S.digest(identity)
     requests = cases.to_h { [it, "r-#{it}"] }
-    File.write File.join(dir, 'run.json'), { digest:, identity:, requests:, grid: cases.product((0...reps).to_a) }.to_json
+    File.write File.join(dir, 'run.json'), { digest:, identity:, requests:, requests_digest: S.requests_digest(requests), grid: cases.product((0...reps).to_a) }.to_json
     base = { 'detection' => 1, 'usable_import' => 1, 'shape' => 1, 'shape_raw' => 1 }
     File.write File.join(dir, 'results.jsonl'), rows.map { |id, rep, status, grade|
-      { prompt_id: id, rep:, digest:, request_sha: requests[id], status:, grade: base.merge(grade), meta: { recipe_found: true } }.to_json
+      found = !grade.delete(:declined)
+      { prompt_id: id, rep:, digest:, request_sha: requests[id], status:, judged: found && grade.keys.intersect?(S::JUDGED),
+        grade: base.merge(grade), meta: { recipe_found: found } }.to_json
     }.join("\n") + "\n"
     File.write File.join(dir, 'errors.jsonl'), errors.map { |id, rep, phase|
       { prompt_id: id, rep:, digest:, request_sha: requests[id], phase:, failure_class: 'timeout' }.to_json
@@ -83,10 +89,44 @@ class ImportEvalRunsTest < Minitest::Test
     assert_equal ['a holds results but no run.json'], S.artifact_problems(dir)
   end
 
+  def test_the_manifest_must_match_its_own_fields
+    dir = variant('a', rows: [[CASES.first, 0, 'ok', judged(1)]])
+    manifest = JSON.parse(File.read(File.join(dir, 'run.json')))
+    assert_empty S.artifact_problems(dir, manifest)
+    assert_includes S.artifact_problems(dir, manifest.merge('identity' => IDENTITY.merge('effort' => 'high'))), 'the manifest digest does not match its identity'
+    forged = manifest.merge('requests' => manifest['requests'].merge(CASES.first => 'other'))
+    assert_includes S.artifact_problems(dir, forged), 'the manifest requests digest does not match its requests'
+  end
+
+  def test_outputs_errors_and_judge_records_are_bound_to_their_cell
+    dir    = variant('a', rows: [[CASES.first, 0, 'ok', judged(1)]], reps: 1)
+    digest = S.digest(IDENTITY)
+    good   = { prompt_id: CASES.first, rep: 0, digest:, request_sha: "r-#{CASES.first}" }
+    File.write File.join(dir, 'judge', "#{CASES.first}_rep0.json"), good.to_json
+    File.write File.join(dir, 'outputs', "#{CASES.first}_rep0.json"), good.to_json
+    assert_empty S.artifact_problems(dir)
+    File.write File.join(dir, 'judge', "#{CASES.first}_rep0.json"), good.merge(prompt_id: CASES[1]).to_json
+    File.write File.join(dir, 'outputs', "#{CASES.first}_rep3.json"), good.merge(rep: 3).to_json
+    File.open(File.join(dir, 'errors.jsonl'), 'a') { it.puts good.merge(rep: 5, phase: 'format').to_json }
+    assert_equal ["error #{CASES.first} rep5 is outside the grid", "output #{CASES.first}_rep3.json is outside the grid",
+                  "judge record #{CASES.first}_rep0.json names #{CASES[1]} rep0"], S.artifact_problems(dir)
+  end
+
+  def test_a_declined_recipe_is_not_evidence_of_applicability
+    id = CASES.first
+    declined = (S::JUDGED - S::NA_ALLOWED).to_h { [it, 0] }.merge(declined: true)
+    dir = variant('a', rows: [[id, 0, 'ok', declined], [id, 1, 'ok', judged(1, mise: nil, timing: nil)]])
+    assert_equal Set['quantities_in_steps'], S.applicable_items(S.latest_rows(dir).values)[id]
+    rows = S.cells(dir)[:rows].sort_by { it['rep'] }
+    assert_equal [nil, 0, nil], rows.first['grade'].values_at('mise', 'quantities_in_steps', 'timing')
+    assert_equal 0, rows.first['grade']['voice']
+  end
+
   def test_a_changed_request_is_from_another_run
     dir = variant('a', rows: [[CASES.first, 0, 'ok', judged(1)]])
     manifest = JSON.parse(File.read(File.join(dir, 'run.json')))
     manifest['requests'][CASES.first] = 'changed'
+    manifest['requests_digest'] = S.requests_digest(manifest['requests'])
     assert_equal ["row #{CASES.first} rep0 is from another run"], S.artifact_problems(dir, manifest)
   end
 
@@ -116,10 +156,12 @@ class ImportEvalRunsTest < Minitest::Test
       'timing' => { 'verdict' => 'fail', 'cited' => 'Whisk the eggs … Bake 20 minutes.', 'reason' => 'r' },
       'mise' => { 'verdict' => 'pass', 'cited' => 'Bake & cool.', 'reason' => 'r' },
       'method_fidelity' => { 'verdict' => 'fail', 'cited' => 'Bake 25 minutes.', 'reason' => 'r' },
-      'quantities_in_steps' => { 'verdict' => 'na', 'cited' => 'nothing', 'reason' => 'r' }
+      'quantities_in_steps' => { 'verdict' => 'na', 'cited' => 'nothing', 'reason' => 'r' },
+      'quantity_fidelity' => { 'verdict' => 'pass', 'cited' => ' … ', 'reason' => 'r' },
+      'changes_reported' => { 'verdict' => 'pass', 'cited' => '"..."', 'reason' => 'r' }
     }
     File.write File.join(dir, 'judge', "#{CASES.first}_rep0.json"), { digest: S.digest(IDENTITY), prompt:, verdicts: }.to_json
     missing, checked, = S.citations(dir)
-    assert_equal [1, 4], [missing, checked]
+    assert_equal [3, 6], [missing, checked]
   end
 end

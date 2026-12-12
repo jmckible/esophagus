@@ -3,6 +3,7 @@
 #   bin/rails runner .claude/hillclimb/import/harness/cases_md.rb
 require_relative 'cases'
 require_relative 'judge'
+require_relative 'stats'
 
 dir   = File.expand_path('..', __dir__)
 metas = ImportEval::CASES.to_h { [it[:id], JSON.parse(File.read("#{dir}/_fixtures/pages/#{it[:id]}.json"))] }
@@ -28,10 +29,14 @@ out << ''
 out << "- The judge (#{ImportEval::Judge::MODEL}, #{ImportEval::Judge::EFFORT} effort) grades the candidate against the source page: the case notes, the page text, " \
        "the page's recipe block if it has one, and the candidate's name, instructions and changes, sent as one JSON document. It is not told the configuration: " \
        'not the model, effort, input arm or variant that produced the candidate. Fidelity is graded against the page, not the owner\'s copy; the owner\'s rewrites supply section labels only.'
-out << '- Quantity recall matches each source ingredient line to output lines for the same ingredient, needs a compatible unit (count units such as cloves and heads ' \
-       'stay distinct), and lets each output amount count once. A parenthetical with a use of its own ("2 T for dusting") is an amount of its own; a count beside ' \
-       'a weight must agree with the source. An output line with an amount for no source amount is reported beside the score, not in it, since the source may ' \
-       'give that amount in its method. A source line marked below as not an ingredient (equipment) is left out.'
+out << "- #{ImportEval::Stats::RECALL_NOTE}"
+out << '- How quantity recall reads: each source ingredient line is matched to output lines for the same ingredient, by an assignment that satisfies the most ' \
+       'source amounts and doesn\'t depend on the output\'s order. It needs a compatible unit (count units such as cloves and heads stay distinct, with a small ' \
+       'alias table: stalk, stick and rib; sprig and stem; can and tin) and lets each output amount count once. A parenthetical is another form of the line\'s ' \
+       'amount only when it is nothing but an amount ("(about 2 cups)", "(120 g, divided)"); one carrying an amount and anything else ("2 T to coat the pan") ' \
+       'is an amount of its own. A count restated after the line\'s first comma ("…, about 4 pounds", "…, or 2 heads") must agree with the source on both ' \
+       'sides; a preparation count ("cut into 8 wedges") is not an amount. An output line with an amount for no source amount is reported beside the score, ' \
+       'not in it, since the source may give that amount in its method. A source line marked below as not an ingredient (equipment) is left out.'
 out << '- A Format call that never answers is scored as a fail on the metrics its case has (mise, quantities in steps and timing only where a judged cell of ' \
        'the case found them applicable), with serving reliability reported beside it. A harness error or judging still outstanding is reported, never scored.'
 out << ''

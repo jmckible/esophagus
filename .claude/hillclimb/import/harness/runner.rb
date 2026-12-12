@@ -165,6 +165,8 @@ if opts[:mode] == 'oracle'
   puts "oracle: no owner rewrite for #{skipped.map { it[:id] }.join(', ')}; skipped" if skipped.any? && !opts[:worker]
   cases -= skipped
 end
+abort 'Nothing to run: --reps must be at least 1.' if opts[:reps] < 1
+abort 'Nothing to run: no cases selected.' if cases.empty?
 
 ImportEval::Cookbook.connect!
 backend  = SYNTHETIC ? 'none' : Claude.backend.name
@@ -188,8 +190,11 @@ else
   LOCK = File.open(File.join(OUT_DIR, 'run.lock'), File::RDWR | File::CREAT)
   abort "#{LABEL} is being run by another process." unless LOCK.flock(File::LOCK_EX | File::LOCK_NB)
 
-  requests = cases.to_h { |kase| [kase[:id], request_sha(request_of(format_for(kase, page_for(kase), opts)))] }
+  # Every case the directory already holds is rendered again with the ones
+  # selected now, so a prompt change can't hide behind a run of other cases.
   existing = JSON.parse(File.read(manifest_path)) if File.exist?(manifest_path)
+  rendered = (existing&.dig('requests')&.keys.to_a | cases.map { it[:id] }).map { ImportEval.find(it) }
+  requests = rendered.to_h { |kase| [kase[:id], request_sha(request_of(format_for(kase, page_for(kase), opts)))] }
   if existing
     if existing['digest'] != DIGEST
       differs = IDENTITY.keys.select { existing.dig('identity', it) != IDENTITY[it] }
@@ -203,7 +208,7 @@ else
 
   grid = (existing&.dig('grid').to_a + cases.product((0...opts[:reps]).to_a).map { |kase, rep| [kase[:id], rep] }).uniq.sort
   REQUESTS = (existing&.dig('requests') || {}).merge(requests).freeze
-  manifest = { digest: DIGEST, identity: IDENTITY, requests: REQUESTS, requests_digest: sha(REQUESTS.sort.to_json), grid:,
+  manifest = { digest: DIGEST, identity: IDENTITY, requests: REQUESTS, requests_digest: ImportEval::Stats.requests_digest(REQUESTS), grid:,
                gate_files: GATE_COUNT, created_at: existing&.dig('created_at') || Time.now.iso8601, updated_at: Time.now.iso8601 }
   File.write "#{manifest_path}.tmp", JSON.pretty_generate(manifest)
   File.rename "#{manifest_path}.tmp", manifest_path
@@ -317,7 +322,7 @@ def format_case(kase, rep, format, opts, deadline, state)
 
   reply  = format.reply
   body   = raw['body'] || {}
-  record = { 'digest' => DIGEST, 'request_sha' => digest, 'output' => reply.output, 'model' => served, 'backend' => raw['backend'],
+  record = { 'prompt_id' => kase[:id], 'rep' => rep, 'digest' => DIGEST, 'request_sha' => digest, 'output' => reply.output, 'model' => served, 'backend' => raw['backend'],
              'input_tokens' => reply.input_tokens, 'output_tokens' => reply.output_tokens, 'usage' => usage, 'latency_s' => latency.round(2),
              'attempts' => attempts, 'stop_reason' => raw['stop_reason'] || body['stop_reason'] || body['subtype'],
              'duration_ms' => body['duration_ms'], 'duration_api_ms' => body['duration_api_ms'], 'cost_usd' => body['total_cost_usd'],
@@ -392,8 +397,11 @@ def grade_case(kase, rep, opts, state)
   end
 
   judging = opts[:judge] && found
+  # Without a recipe there is nothing to judge: the items every recipe has
+  # score 0 here, and the ones that may not apply score 0 in the summary
+  # only where a judged cell of the case found them applicable.
   if opts[:judge] && !found && expected
-    ImportEval::Judge::RUBRIC.each_key do |item|
+    (ImportEval::Judge::RUBRIC.keys - ImportEval::Stats::NA_ALLOWED).each do |item|
       grade[item] = 0
       explain[item] = 'FAIL: no recipe was returned for a page that has one'
     end
@@ -411,7 +419,7 @@ def grade_case(kase, rep, opts, state)
   row = {
     prompt_id: kase[:id], rep:, digest: DIGEST, request_sha: REQUESTS[kase[:id]],
     prompt: [kase[:url], ("Target: #{kase[:target]}" if kase[:target]), ("Expected section: #{kase[:section]}" if kase[:section]), kase[:notes]].compact.join("\n"),
-    tags: kase[:tags], status: judging ? 'judge_pending' : 'ok', stop_reason: call['stop_reason'], grade:, explanation: explain,
+    tags: kase[:tags], status: judging ? 'judge_pending' : 'ok', judged: false, stop_reason: call['stop_reason'], grade:, explanation: explain,
     model: call['model'], usage:, in_tokens: usage.values_at('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens').sum,
     out_tokens: usage['output_tokens'], latency_s: call['latency_s'], chip_count: total, unmatched_amount_lines: unmatched,
     meta: {
@@ -445,8 +453,8 @@ def judge_row(kase, rep, row, page, result)
     return row.deep_merge(status: 'judge_failed', meta: { judge_error: e.message, judge_failure_class: e.failure_class, judge_attempts: attempts })
   end
   File.write File.join(OUT_DIR, 'judge', "#{kase[:id]}_rep#{rep}.json"),
-             JSON.pretty_generate(digest: DIGEST, identity: ImportEval::Judge.identity, prompt:, verdicts: judged[:items], model: judged[:model], usage: judged[:usage])
-  row.merge(status: 'ok', grade: row[:grade].merge(ImportEval::Judge.scores(judged[:items])),
+             JSON.pretty_generate(prompt_id: kase[:id], rep:, digest: DIGEST, request_sha: REQUESTS[kase[:id]], identity: ImportEval::Judge.identity, prompt:, verdicts: judged[:items], model: judged[:model], usage: judged[:usage])
+  row.merge(status: 'ok', judged: true, grade: row[:grade].merge(ImportEval::Judge.scores(judged[:items])),
             explanation: row[:explanation].merge(ImportEval::Judge.explanations(judged[:items])),
             judge_model: judged[:model], judge_usage: judged[:usage], judge_latency_s: judged[:latency_s],
             meta: row[:meta].merge(judge_attempts: attempts, judge_cost_usd: judged[:cost_usd]))

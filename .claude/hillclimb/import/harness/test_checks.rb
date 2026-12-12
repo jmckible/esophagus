@@ -134,6 +134,49 @@ class ImportEvalChecksTest < Minitest::Test
     assert_equal 0.5, recall('1 cup sugar', '1 c sugar', '1 c sugar')
   end
 
+  # Codex's third pass
+
+  def test_a_count_restated_after_a_comma_must_agree
+    cabbage = '1 large green or Savoy cabbage, about 4 pounds, cored and thickly shredded'
+    assert_operator recall(cabbage, '4 lb cabbage, about 99 large heads'), :<, 1.0
+    romaine = '3 “hearts” or 2 full heads of romaine, chopped to the size you like'
+    assert_operator recall(romaine, '2 heads romaine, about 99 hearts'), :<, 1.0
+    assert_operator recall(romaine, '3 heads romaine'), :<, 1.0
+    assert_equal 1.0, recall(romaine, '2 heads romaine, about 3 hearts')
+  end
+
+  def test_a_preparation_count_is_not_an_amount
+    assert_equal 1.0, recall('2 tablespoons butter', '2 T butter (cut into 4 pieces)')
+    assert_equal 1.0, recall('1 large cabbage, about 4 pounds', '1 large cabbage (about 4 lb), cut into 8 wedges')
+  end
+
+  def test_a_parenthetical_restates_only_when_it_is_only_an_amount
+    assert_operator recall('1 cup flour (2 tablespoons to coat pan)', '1 c flour'), :<, 1.0
+    assert_operator recall('1 cup flour (2 tablespoons set aside)', '1 c flour'), :<, 1.0
+    assert_equal 1.0, recall('1 cup flour (120 grams, divided)', '1 c flour, divided')
+    assert_equal 1.0, recall('2 cups (4 ounces/113 grams) potato flakes', '113 g potato flakes')
+    assert_equal 1.0, recall('4 eggs (serves 2)', '4 eggs')
+  end
+
+  def test_an_added_count_on_one_line_counts_against
+    assert_operator recall('2 eggs', '2 eggs, plus 3 eggs'), :<, 1.0
+    assert_equal 1.0, recall('2 eggs, plus 3 eggs', '2 eggs, plus 3 eggs')
+  end
+
+  def test_count_unit_aliases
+    assert_equal 1.0, recall('3 stalks celery', '3 sticks celery')
+    assert_equal 1.0, recall('2 ribs celery', '2 stalks celery')
+    assert_equal 1.0, recall('4 sprigs thyme', '4 stems thyme')
+    assert_equal 0.0, recall('2 cloves garlic', '2 heads garlic')
+  end
+
+  def test_tied_names_are_assigned_not_taken_greedily
+    source = ['1 cup flour (120 grams)', '1 cup flour']
+    assert_equal 1.0, recall(source, '120 g plain flour', '1 c flour')
+    assert_equal 1.0, recall(source, '1 c flour', '120 g plain flour')
+    assert_equal 1.0, recall(source.reverse, '120 g plain flour', '1 c flour')
+  end
+
   # quantity_recall: what it accepts
 
   def test_a_restated_amount_is_found_by_either_form
