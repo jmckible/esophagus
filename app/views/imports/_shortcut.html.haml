@@ -1,0 +1,47 @@
+-# locals: (token:)
+-# Setup for the iOS Shortcut that posts a page from the share sheet. The
+-# steps follow docs/import-shortcut.md: change the two together. The fields
+-# have no names, so the form around them never sends the token.
+%details.import-details.import-shortcut
+  %summary From your phone's share sheet
+  %p.form-help
+    Not yet tried on a phone. Shared from Safari, the page goes as you see it, so sites that turn a server away and paywalls you're logged into work.
+  .form-group
+    %label.form-label{ for: 'import-endpoint' } Address
+    %input.form-control.mono#import-endpoint{ value: imports_url, readonly: true }
+  .form-group
+    %label.form-label{ for: 'import-token' } Token
+    %input.form-control.mono#import-token{ value: token, readonly: true, autocomplete: 'off', spellcheck: 'false' }
+  %ol.import-shortcut-steps
+    %li
+      In Shortcuts, make a new shortcut. In its details turn on
+      %strong Show in Share Sheet
+      and have it receive Safari web pages and URLs.
+    %li
+      Add
+      %strong Run JavaScript on Web Page
+      with
+      %code completion(document.documentElement.outerHTML)
+    %li
+      Add
+      %strong Get Contents of URL
+      with the address above, method POST, a header
+      %code Authorization
+      set to
+      %code Bearer
+      then a space and the token, and a JSON body:
+      %code url
+      set to the Shortcut Input's URL,
+      %code body
+      to the JavaScript Result.
+    %li
+      Add
+      %strong Get Dictionary Value
+      for
+      %code message
+      from the reply, then
+      %strong Show Notification
+      with it.
+    %li
+      Other apps don't offer the JavaScript step: make a second shortcut that receives URLs only and sends just
+      %code url.

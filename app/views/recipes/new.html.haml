@@ -2,5 +2,5 @@
 = content_for :title, 'New recipe'
 
 = page_header 'New recipe'
-= render 'imports/field', import: @import || Import.new
+= render 'imports/field', import: @import || Import.new, token: Current.user.import_token
 = render 'recipes/form', recipe: @recipe

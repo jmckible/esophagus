@@ -1,5 +1,6 @@
--# locals: (import:)
--# The way in from a link, at the top of the new-recipe page
+-# locals: (import:, token:)
+-# The way in from a link, at the top of the new-recipe page, with the
+-# share-sheet setup tucked under it
 = form_with model: import, url: imports_path, method: :post, class: 'panel' do |f|
   .panel-header
     %h2.panel-title= f.label :url, 'From a link'
@@ -11,3 +12,4 @@
         = f.url_field :url, class: 'form-control', placeholder: 'https://', required: true, autocomplete: 'off'
       = f.submit 'Import', class: 'btn btn-ink'
     .form-help Fetches the page and writes the recipe up in the house format, to try before it joins a section.
+    = render 'imports/shortcut', token:

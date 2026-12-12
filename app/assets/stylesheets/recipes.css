@@ -924,6 +924,37 @@
   cursor: pointer;
 }
 
+/* Share-sheet setup under the link field: long values wrap rather than
+   widen the page on a phone */
+.import-shortcut {
+  margin-top: var(--space-md);
+}
+
+.import-shortcut .form-help {
+  margin: var(--space-xs) 0 var(--space-md);
+}
+
+.import-shortcut .form-control.mono {
+  font-size: var(--fs-sm);
+}
+
+.import-shortcut-steps {
+  padding-left: var(--space-lg);
+  font-size: var(--fs-md);
+  line-height: var(--leading-normal);
+  color: var(--text-body);
+}
+
+.import-shortcut-steps li + li {
+  margin-top: var(--space-sm);
+}
+
+.import-shortcut-steps code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
 @media (width < 768px) {
   .trial-panel {
     padding: 20px var(--space-md) var(--space-md);

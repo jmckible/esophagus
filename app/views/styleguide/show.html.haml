@@ -65,8 +65,9 @@
   %section.panel
     = render 'recipes/cook_history', recipe: @samples.first
 
--# The link field, at the top of the new-recipe page
-= render 'imports/field', import: Import.new
+-# The link field, at the top of the new-recipe page, with the share-sheet
+-# setup collapsed under it (a dummy token here)
+= render 'imports/field', import: Import.new, token: 'Xk7dummyTokenForStyle9Qz'
 
 %section.panel
   .panel-header

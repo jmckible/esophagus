@@ -3,6 +3,7 @@ one:
   first_name: Pat
   last_name: Cook
   email: one@example.com
+  import_token: oneTokenoneTokenoneToken
   password_digest: <%= BCrypt::Password.create('password', cost: BCrypt::Engine::MIN_COST) %>
 
 two:
@@ -10,4 +11,5 @@ two:
   first_name: Sam
   last_name: Cook
   email: two@example.com
+  import_token: twoTokentwoTokentwoToken
   password_digest: <%= BCrypt::Password.create('password', cost: BCrypt::Engine::MIN_COST) %>

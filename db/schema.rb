@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_170000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_180000) do
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", precision: nil, null: false
@@ -137,7 +137,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_170000) do
     t.string "last_name"
     t.string "password_digest"
     t.datetime "updated_at", precision: nil, null: false
+    t.string "import_token"
     t.index ["cookbook_id"], name: "index_users_on_cookbook_id"
+    t.index ["import_token"], name: "index_users_on_import_token", unique: true
   end
 
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"

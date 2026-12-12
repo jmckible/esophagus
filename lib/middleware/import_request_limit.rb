@@ -1,11 +1,13 @@
 # Refuses a request to /imports whose declared length is past any page the
-# model would accept, before Rails reads or parses the body. Multipart and
-# JSON add a little to Import::BODY_LIMIT (5 MB), so this sits above it, and
-# the model's validation stays the exact check. A request without a
-# Content-Length (chunked) passes here and is bounded only by that validation.
+# model would accept, before Rails reads or parses the body. Encoding adds to
+# Import::BODY_LIMIT (5 MB): a little for multipart, and for the Shortcut's
+# JSON an escape on every quote, newline and (Apple's encoder) every slash,
+# so this sits well above it and the model's validation stays the exact
+# check. A request without a Content-Length (chunked) passes here and is
+# bounded only by that validation.
 class ImportRequestLimit
 
-  LIMIT = 8 * 1024 * 1024
+  LIMIT = 12 * 1024 * 1024
   PATH  = %r{\A/imports(?:/|\z)}
 
   def initialize(app)

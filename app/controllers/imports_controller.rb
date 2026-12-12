@@ -1,5 +1,6 @@
 class ImportsController < ApplicationController
 
+  allow_import_token :create
   before_action :refuse_oversized_form, only: %i[create update]
 
   def new
@@ -8,7 +9,11 @@ class ImportsController < ApplicationController
     render 'recipes/new'
   end
 
+  # From the new-recipe page, or from the iOS Shortcut with a token: the page
+  # as Safari rendered it, and JSON back for the notification.
   def create
+    return create_from_shortcut if token_authenticated?
+
     @import = Import.start(Current.cookbook, url: params.dig(:import, :url))
     if @import.errors.any?
       @recipe = Recipe.new
@@ -44,6 +49,15 @@ class ImportsController < ApplicationController
 
   private
 
+  def create_from_shortcut
+    import = Import.start(Current.cookbook, url: params[:url], body: params[:body].presence, source: 'html')
+    if import.errors.any?
+      render json: { error: import.errors.full_messages.to_sentence }, status: :unprocessable_content
+    else
+      render json: { state: import.state, existing: !import.previously_new_record?, url: import_url(import), message: shortcut_message(import) }, status: :created
+    end
+  end
+
   # Rack refuses a form past its own limits (4 MB encoded) while Rails reads
   # the parameters for the log line, ahead of every callback and rescue_from.
   # Parsing first lets that answer as the model's limit does, after the
@@ -64,9 +78,20 @@ class ImportsController < ApplicationController
     too_large if @oversized_form
   end
 
+  def shortcut_message(import)
+    host = helpers.link_host(import.url)
+    case import.state
+    when 'done'   then "Already in the cookbook: #{import.recipe.name}"
+    when 'failed' then "Couldn't import #{host}: #{import.error}"
+    else import.previously_new_record? ? "Importing #{host}" : "Already importing #{host}"
+    end
+  end
+
   def too_large
     message = "The page is larger than #{ActiveSupport::NumberHelper.number_to_human_size(Import::BODY_LIMIT)}."
-    if action_name == 'update' && (@import = Current.cookbook.imports.find_by(id: params[:id]))
+    if token_authenticated?
+      render json: { error: message }, status: :unprocessable_content
+    elsif action_name == 'update' && (@import = Current.cookbook.imports.find_by(id: params[:id]))
       @import.errors.add(:base, message)
       render :show, status: :unprocessable_content
     else
