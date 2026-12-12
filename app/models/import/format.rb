@@ -95,8 +95,10 @@ class Import::Format
     if ingredients
       problems << 'a numbered list inside the ingredients' if ingredients.css('ol').any?
       problems << 'ingredient groups nested more than one deep' if ingredients.css('ul ul').any?
+      problems << 'an ingredient group without a bold name' if ingredients.css('ul').any? { !named_group?(it) }
     end
     problems << 'a list inside a step' if steps&.css('ul, ol')&.any?
+    problems << 'a step numbered by hand' if steps && significant(steps.children).any? { numbered_by_hand?(it) }
     fragment.css('ul, ol').each do |list|
       problems << 'something other than an item in a list' if significant(list.children).any? { !(it.element? && it.name == 'li') }
     end
@@ -129,6 +131,20 @@ class Import::Format
     problems
   end
 
+  # A nested list's item opens with the group's name in bold.
+  def self.named_group?(list)
+    first = significant(list.parent.children).first
+    list.parent.name == 'li' && first&.element? && first.name == 'strong'
+  end
+
+  # Text after any opening chip starts "1." or "1)", which the list's own
+  # number would double. An amount ("2 T butter") or a decimal ("1.5 c") isn't.
+  def self.numbered_by_hand?(step)
+    nodes = significant(step.children)
+    nodes = nodes.drop(1) if nodes.first&.element? && nodes.first.name == 'code'
+    nodes.sum('', &:text).match?(/\A#{TimingChip::SPACE}*\d+[.)]#{TimingChip::SPACE}/o)
+  end
+
   def self.signature_for(element)
     case element.name
     when 'h2'
@@ -144,7 +160,7 @@ class Import::Format
     nodes.reject { it.comment? || (it.text? && it.content.blank?) }
   end
 
-  private_class_method :between_blocks?, :chip_problems, :signature_for, :significant
+  private_class_method :between_blocks?, :chip_problems, :named_group?, :numbered_by_hand?, :signature_for, :significant
 
   def initialize(page, cookbook:, variant:, model: Claude::MODEL, effort: Claude::EFFORT)
     @cookbook = cookbook

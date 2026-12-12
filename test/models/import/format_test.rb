@@ -205,4 +205,39 @@ class Import::FormatTest < ActiveSupport::TestCase
     assert_includes problems(HOUSE.sub('<li>1 T paprika</li>', '<li>&nbsp;</li>')), 'an empty li'
   end
 
+  test 'a step numbered by hand, but not one that opens with an amount' do
+    numbered = 'a step numbered by hand'
+    assert_includes problems(HOUSE.sub('<li>Smoke until', '<li>2. Smoke until')), numbered
+    assert_includes problems(HOUSE.sub('<li>Smoke until', '<li>2) Smoke until')), numbered
+    assert_includes problems(HOUSE.sub('<li>Smoke until', '<li><strong>2.</strong> Smoke until')), numbered
+    assert_includes problems(HOUSE.sub('<code>6 h+</code> ', '<code>6 h+</code> 1.&nbsp;')), numbered
+    assert_empty problems(HOUSE.sub('<li>Smoke until', '<li>2 T butter into the pan; smoke until'))
+    assert_empty problems(HOUSE.sub('<li>Smoke until', '<li>1.5 c stock over the top; smoke until'))
+    assert_empty problems(HOUSE.sub('<code>6 h+</code> ', '<code>6 h+</code> 3 T salt, then '))
+  end
+
+  test 'an ingredient group needs its name in bold' do
+    unnamed = 'an ingredient group without a bold name'
+    assert_includes problems(HOUSE.sub('<li><strong>Pork</strong><ul>', '<li>Pork<ul>')), unnamed
+    assert_includes problems(HOUSE.sub('<li><strong>Pork</strong><ul>', '<li><ul>')), unnamed
+    assert_includes problems(HOUSE.sub('<li><strong>Pork</strong><ul>', '<li>For the <strong>pork</strong><ul>')), unnamed
+    assert_empty problems(HOUSE.sub('<li><strong>Pork</strong><ul>', "<li>\n  <strong>Pork</strong>\n  <ul>"))
+  end
+
+  test 'a found recipe with empty instructions is not ok' do
+    [nil, '', '   '].each do |instructions|
+      result, = format_with(reply(instructions:))
+      assert_not result.ok?, instructions.inspect
+      assert_match(/wrong shape/, result.problem)
+    end
+  end
+
+  test 'a found recipe with a blank name is not ok' do
+    [nil, '', "\u00a0 "].each do |name|
+      result, = format_with(reply(name:))
+      assert_not result.ok?, name.inspect
+      assert_equal 'The recipe came back without a name.', result.problem
+    end
+  end
+
 end
