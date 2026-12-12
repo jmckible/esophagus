@@ -82,7 +82,7 @@ class Import::FormatTest < ActiveSupport::TestCase
 
   test 'the schema lists the section ids as strings, and null' do
     schema = Import::Format.new(page, cookbook: cookbooks(:one), variant: :page).schema
-    assert_equal [sections(:one).id.to_s, sections(:two).id.to_s, nil], schema[:properties][:section_id][:enum]
+    assert_equal [{ type: 'string', enum: [sections(:one).id.to_s, sections(:two).id.to_s] }, { type: 'null' }], schema[:properties][:section_id][:anyOf]
     assert(schema[:properties].values.all? { it[:description].present? })
   end
 

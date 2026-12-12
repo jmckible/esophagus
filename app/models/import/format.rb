@@ -70,6 +70,7 @@ class Import::Format
   end
 
   def schema
+    section_ids = cookbook.sections.by_position.ids.map(&:to_s)
     {
       type: 'object',
       additionalProperties: false,
@@ -91,9 +92,9 @@ class Import::Format
           type: 'string',
           description: 'The recipe in the house format, as HTML using only h2, ul, ol, li, strong, code and p: an Ingredients heading, one list of ingredients (grouped with a nested list per group), a Directions heading, one numbered list of steps, then optional closing paragraphs and a Notes heading. Empty when recipe_found is false.'
         },
+        # anyOf, not a type list with an enum: the API refuses that pairing
         section_id: {
-          type: %w[string null],
-          enum: [*cookbook.sections.by_position.ids.map(&:to_s), nil],
+          anyOf: [({ type: 'string', enum: section_ids } if section_ids.any?), { type: 'null' }].compact,
           description: 'The id of the section this recipe belongs in, judged by the recipes already there. Null when no section fits.'
         },
         changes: {
