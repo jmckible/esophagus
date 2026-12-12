@@ -4,16 +4,8 @@ module Claude::Api
   MAX_TOKENS = 16_000
   TIMEOUT    = 3.minutes
 
-  def self.call(system:, prompt:, schema:, model:, effort:)
-    message = client.beta.messages.create(
-      model:,
-      max_tokens:    MAX_TOKENS,
-      system_:       system,
-      messages:      [{ role: 'user', content: prompt }],
-      output_config: { effort:, format_: { type: 'json_schema', schema: } },
-      fallbacks:     :default,
-      betas:         BETAS
-    )
+  def self.call(system:, prompt:, schema:, model:, effort:, fallbacks: true)
+    message = client.beta.messages.create(**params_for(system:, prompt:, schema:, model:, effort:, fallbacks:))
     reply_for(message)
   rescue Anthropic::Errors::APIConnectionError => e
     raise Claude::Error, "Couldn't reach Claude: #{e.message}"
@@ -31,6 +23,19 @@ module Claude::Api
     JSON.parse(served.select { it.type == :text }.map(&:text).join)
   rescue JSON::ParserError
     raise Claude::Error, "Claude's reply wasn't the JSON that was asked for."
+  end
+
+  # Without fallbacks the key is left out, not sent as nil, which the SDK
+  # would serialize as null.
+  def self.params_for(system:, prompt:, schema:, model:, effort:, fallbacks:)
+    params = {
+      model:,
+      max_tokens:    MAX_TOKENS,
+      system_:       system,
+      messages:      [{ role: 'user', content: prompt }],
+      output_config: { effort:, format_: { type: 'json_schema', schema: } }
+    }
+    fallbacks ? params.merge(fallbacks: :default, betas: BETAS) : params
   end
 
   def self.reply_for(message)

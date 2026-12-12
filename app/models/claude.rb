@@ -15,8 +15,10 @@ module Claude
     via == 'api' ? Api : Cli
   end
 
-  def self.call(system:, prompt:, schema:, model: MODEL, effort: EFFORT)
-    backend.call(system:, prompt:, schema:, model:, effort:)
+  # fallbacks: false makes a refusal raise instead of being answered by
+  # another model, for measuring the requested model on its own.
+  def self.call(system:, prompt:, schema:, model: MODEL, effort: EFFORT, fallbacks: true)
+    backend.call(system:, prompt:, schema:, model:, effort:, fallbacks:)
   end
 
 end

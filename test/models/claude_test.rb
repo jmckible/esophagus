@@ -43,6 +43,13 @@ class ClaudeTest < ActiveSupport::TestCase
     Claude.call(system: 'Be brief.', prompt: 'Is this a test?', schema: SCHEMA, **)
   end
 
+  # The body and anthropic-beta header the SDK would send for these params,
+  # split the way Resources::Beta::Messages#create splits them.
+  def serialized(params)
+    dumped, = Anthropic::Beta::MessageCreateParams.dump_request(params)
+    [JSON.parse(JSON.generate(dumped.except(:betas, :user_profile_id, :workspace_id))), dumped[:betas]]
+  end
+
   def cli_returning(out, err = '', exitstatus = 0)
     calls = []
     Claude::Cli.singleton_class.alias_method(:original_run, :run) unless Claude::Cli.singleton_class.method_defined?(:original_run)
@@ -120,6 +127,34 @@ class ClaudeTest < ActiveSupport::TestCase
     assert_equal ['server-side-fallback-2026-07-01'], params[:betas]
   end
 
+  test 'api serializes fallbacks and its beta by default' do
+    client = api { canned }
+    with_env('CLAUDE_VIA', 'api') { ask }
+    body, betas = serialized(client.params)
+    assert_equal 'default', body['fallbacks']
+    assert_equal ['server-side-fallback-2026-07-01'], betas
+    assert_equal 'Be brief.', body['system']
+    assert_equal({ 'effort' => 'medium', 'format' => { 'type' => 'json_schema', 'schema' => SCHEMA.deep_stringify_keys } }, body['output_config'])
+  end
+
+  test 'api with fallbacks off sends neither fallbacks nor its beta' do
+    client = api { canned }
+    reply = with_env('CLAUDE_VIA', 'api') { ask(fallbacks: false) }
+    assert_equal({ 'answer' => 'yes' }, reply.output)
+    assert_not client.params.key?(:fallbacks)
+    assert_not client.params.key?(:betas)
+
+    body, betas = serialized(client.params)
+    assert_equal %w[max_tokens messages model output_config system], body.keys.sort
+    assert_equal [nil], [betas]
+  end
+
+  test 'api with fallbacks off raises on a refusal' do
+    api { canned(stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'bio', explanation: nil }) }
+    error = assert_raises(Claude::Error) { Claude::Api.call(system: 's', prompt: 'p', schema: SCHEMA, model: 'm', effort: 'low', fallbacks: false) }
+    assert_equal 'Claude declined this request: bio.', error.message
+  end
+
   test 'api credits the model that served after a fallback, and reads only its text' do
     content = [
       { type: 'text', text: '{"answer":' },
@@ -188,6 +223,16 @@ class ClaudeTest < ActiveSupport::TestCase
     assert_equal 'json', command[command.index('--output-format') + 1]
     assert_equal 'Be brief.', command[command.index('--system-prompt') + 1]
     assert_equal SCHEMA.to_json, command[command.index('--json-schema') + 1]
+  end
+
+  test 'cli takes fallbacks and leaves the command unchanged' do
+    result = { is_error: false, structured_output: { answer: 'yes' } }.to_json
+    commands = [true, false].map do |fallbacks|
+      calls = cli_returning(result)
+      with_env('CLAUDE_VIA', 'cli') { ask(fallbacks:) }
+      calls.first
+    end
+    assert_equal commands.first, commands.last
   end
 
   test 'cli falls back to the requested model when the result names none' do

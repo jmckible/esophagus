@@ -5,7 +5,9 @@ module Claude::Cli
   GRACE   = 5
   TIMEOUT = 5.minutes
 
-  def self.call(system:, prompt:, schema:, model:, effort:)
+  # fallbacks is for the API's server-side retry on refusal, which claude -p
+  # has no switch for; it's taken so both backends share one signature.
+  def self.call(system:, prompt:, schema:, model:, effort:, fallbacks: true) # rubocop:disable Lint/UnusedMethodArgument
     command = ['claude', '-p', '--model', model, '--effort', effort, '--tools', '', '--setting-sources', '',
                '--strict-mcp-config', '--exclude-dynamic-system-prompt-sections', '--no-session-persistence',
                '--output-format', 'json', '--system-prompt', system, '--json-schema', schema.to_json]
