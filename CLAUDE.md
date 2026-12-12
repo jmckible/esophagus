@@ -49,14 +49,14 @@ Every page except `/login` and the public cookbook/recipe pages needs the encryp
 
 **URL shortcuts:** `/r/123` is the authenticated recipe path.
 
-**Recipe import:** `docs/plans/recipe-import.md` is the design. `Import.start(cookbook, url:, body:, source:)` queues `ImportJob`; `Import#run` fetches (`Import::Fetch`), cleans (`Import::Page`), has Claude rewrite the page into the house format (`Import::Format`), and makes a trial recipe.
+**Recipe import:** `docs/plans/recipe-import.md` is the design. `Import.start(cookbook, url:, body:, source:)` queues `ImportJob`; `Import#run` fetches (`Import::Fetch`), cleans (`Import::Page`), has Claude rewrite the page into the house format (`Import::Format`), sanitizes and checks the result's shape (`Import::Markup`), and makes a trial recipe.
 - **Attempts:** every write a job makes is conditional on the row still being `running` at its attempt number, so a retry or a second execution can't clobber the first. Keep that when adding a write.
 - **Fetch:** `Import::Fetch` is the only way the app fetches a URL it was given (pages and photos). It refuses anything not globally routable, tailnet addresses included, and pins the resolved address. Sites behind a browser check (Serious Eats) fail with a message; they are imported by pasting the page or through the Shortcut, and the check is not to be worked around.
 - **Stored bodies** are cleaned before the first write: no scripts, links, images or hidden content.
 - **Claude:** `Claude.call` uses the `anthropic` gem in production (`ANTHROPIC_API_KEY`) and `claude -p` on the subscription everywhere else; `CLAUDE_VIA=api|cli` overrides.
 - **Chips:** `TimingChip` is the timeline's chip grammar in Ruby. It and `timeline_controller.js` must agree on `test/fixtures/files/timing_chips.json`; change both together.
 - **Shortcut:** `POST /imports` with `Authorization: Bearer <users.import_token>` and JSON `{url, body}` (`docs/import-shortcut.md`). A bearer request is token-only, honoured on that one action, and the only request that skips CSRF.
-- **Eval:** `.claude/hillclimb/import/` holds the cases, checks, judge and runner; `cases.md` lists the cases and the commands are in `harness/runner.rb`. Page bodies and run output are git-ignored.
+- **Eval:** `.claude/hillclimb/import/` holds the cases, checks, judge and runner; `cases.md` lists the cases and the commands are in `harness/runner.rb`. Page bodies and run output are git-ignored. Its approval gate hashes the app files that grade (`app_paths` in `_state.json`: the validator, chip grammar, page cleaner and Claude client), so a change to one needs `--approve-harness` before the next run.
 
 **Counter cache:** `Cook` uses `counter_cache: :cooks_count`. Never set it manually. Bulk deletes (`delete_all`) bypass callbacks and break the cache. Deleting a cook exists only to undo a misclicked recent one, so the delete control stays on the Recent row: none on history views, and no density traded for it.
 
