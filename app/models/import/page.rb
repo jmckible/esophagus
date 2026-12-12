@@ -6,16 +6,17 @@
 # same answers as the page it came from.
 class Import::Page
 
-  ATTRIBUTES = { 'a' => %w[href], 'img' => %w[alt src], 'meta' => %w[content name property], 'ol' => %w[start], 'script' => %w[type] }.freeze
+  ATTRIBUTES = { 'meta' => %w[content property], 'ol' => %w[start], 'script' => %w[type] }.freeze
   BLOCK      = %w[address article aside blockquote dd details div dl dt figcaption figure footer header hr main nav p pre section summary table tbody tfoot thead].freeze
   CONTAINERS = 'div, section, td'
-  DROPPED    = %w[applet area audio base canvas datalist embed frame frameset iframe input link map math noscript object optgroup option output param select style svg template textarea track video].to_set.freeze
+  DROPPED    = %w[applet area audio base canvas datalist embed frame frameset iframe img input link map math noscript object optgroup option output param picture select source style svg template textarea track video].to_set.freeze
   FIELDS     = %w[name description recipeYield prepTime cookTime totalTime recipeIngredient recipeInstructions].freeze
   HEADINGS   = %w[h1 h2 h3 h4 h5 h6].freeze
+  HIDDEN     = /(?:\A|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|\z)/i
   IMAGE_META = %w[og:image].freeze
   KEPT       = %w[
     a abbr article aside b blockquote body br caption cite code dd del details dfn div dl dt em figcaption figure footer
-    h1 h2 h3 h4 h5 h6 head header hr html i img ins kbd li main mark meta nav ol p pre q s samp script section small span
+    h1 h2 h3 h4 h5 h6 head header hr html i ins kbd li main mark meta nav ol p pre q s samp script section small span
     strong sub summary sup table tbody td tfoot th thead time title tr u ul var wbr
   ].to_set.freeze
   RECIPE     = %r{\A(?:https?://schema\.org/|schema:)?Recipe\z}
@@ -36,15 +37,12 @@ class Import::Page
 
   def image_url
     return if pasted?
-    candidate = image_from(recipe_node&.dig('image')) || document.at_css('meta[property="og:image"], meta[name="og:image"]')&.[]('content')
-    absolute(candidate)
+    image_from(recipe_node&.dig('image')) || document.at_css('meta[property="og:image"]')&.[]('content')
   end
 
   def recipe_data
     return if pasted? || recipe_node.nil?
-    data = recipe_node.slice(*FIELDS).compact_blank
-    data['recipeInstructions'] = steps(data['recipeInstructions']) if data['recipeInstructions']
-    data
+    recipe_node.slice(*FIELDS)
   end
 
   # :page is the whole document, :article the article or main subtree (else
@@ -61,10 +59,17 @@ class Import::Page
 
   private
 
+  # An absolute http(s) URL, a relative one resolved against an http(s) page
+  # URL, or nil.
   def absolute(candidate)
     return if candidate.blank?
-    uri = URI.join(url.to_s, candidate.to_s.strip)
-    uri.to_s if uri.is_a?(URI::HTTP)
+    uri = URI.parse(candidate.to_s.strip)
+    if uri.relative?
+      base = URI.parse(url.to_s)
+      return unless base.is_a?(URI::HTTP)
+      uri = base.merge(uri)
+    end
+    uri.to_s if uri.is_a?(URI::HTTP) && uri.host.present?
   rescue URI::Error
     nil
   end
@@ -88,10 +93,12 @@ class Import::Page
   def clean(doc)
     doc.xpath('//comment() | //processing-instruction()').each(&:remove)
     doc.xpath('//*').each do |node|
-      if hidden?(node) || DROPPED.include?(node.name) || (node.name == 'meta' && IMAGE_META.exclude?(node['property'] || node['name']))
+      if hidden?(node) || DROPPED.include?(node.name)
         node.remove
       elsif node.name == 'script'
         keep_recipes(node)
+      elsif node.name == 'meta'
+        keep_image_meta(node)
       elsif KEPT.include?(node.name)
         allowed = ATTRIBUTES.fetch(node.name, [])
         node.attribute_nodes.each { it.remove unless allowed.include?(it.name) }
@@ -122,7 +129,7 @@ class Import::Page
   end
 
   def hidden?(node)
-    node.key?('hidden') || node['aria-hidden'].to_s.strip.casecmp?('true') ||
+    node.key?('hidden') || node['aria-hidden'].to_s.strip.casecmp?('true') || HIDDEN.match?(node['style'].to_s) ||
       (node.key?('contenteditable') && !node['contenteditable'].to_s.strip.casecmp?('false'))
   end
 
@@ -134,13 +141,26 @@ class Import::Page
     end
   end
 
-  # Keeps a JSON-LD block only for its Recipe nodes, written back alone.
+  # og:image survives only as an absolute http(s) URL, resolved against the page.
+  def keep_image_meta(meta)
+    image = absolute(meta['content']) if IMAGE_META.include?(meta['property'] || meta['name'])
+    return meta.remove unless image
+    meta.attribute_nodes.each(&:remove)
+    meta['property'] = 'og:image'
+    meta['content']  = image
+  end
+
+  # Keeps a JSON-LD block only for its Recipe nodes, each rebuilt from the
+  # fields recipe_data reads plus an absolute image. Every <, > and & is
+  # escaped, since a literal "<!--<script" in a string would otherwise put
+  # the tokenizer into a state where the rest of the stored page vanishes.
   def keep_recipes(script)
-    recipes = script_blocks(script).to_a.select { recipe?(it) }
+    recipes = script_blocks(script).to_a.select { recipe?(it) }.map { rebuilt(it) }
     return script.remove if recipes.empty?
-    script.attribute_nodes.each { it.remove unless it.name == 'type' }
+    script.attribute_nodes.each(&:remove)
     script['type'] = 'application/ld+json'
-    script.content = JSON.generate(recipes.one? ? recipes.first : recipes, script_safe: true)
+    json = JSON.generate(recipes.one? ? recipes.first : recipes, script_safe: true)
+    script.content = json.gsub(/[<>&]/) { format('\\u%04x', it.ord) }
   end
 
   # Nokogiri's tree-depth and attribute limits raise ArgumentError; they are
@@ -152,6 +172,13 @@ class Import::Page
   end
 
   def pasted? = source == 'text'
+
+  def rebuilt(recipe)
+    data = recipe.slice(*FIELDS).compact_blank
+    data['recipeInstructions'] = steps(data['recipeInstructions']) if data['recipeInstructions']
+    image = absolute(image_from(recipe['image']))
+    { '@type' => 'Recipe', **data, 'image' => image }.compact
+  end
 
   def recipe?(node)
     Array(node['@type']).any? { RECIPE.match?(it.to_s) }

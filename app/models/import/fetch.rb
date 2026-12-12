@@ -9,6 +9,7 @@ class Import::Fetch
   LANGUAGE   = 'en-US,en;q=0.9'
   LIMIT      = 5.megabytes
   PSEUDO     = %w[external filesystem internal locale].freeze
+  READ       = 5
   REDIRECTED = [Net::HTTPMovedPermanently, Net::HTTPFound, Net::HTTPSeeOther, Net::HTTPTemporaryRedirect, Net::HTTPPermanentRedirect].freeze
   REDIRECTS  = 5
 
@@ -46,11 +47,10 @@ class Import::Fetch
     [response.text, response.final_url]
   end
 
-  # The header's label, else the meta tag's, else UTF-8, skipping any label
-  # Ruby can't transcode from.
+  # The header's label, else each meta declaration in turn, else UTF-8,
+  # skipping any label Ruby can't transcode text from.
   def self.encoding_for(charset, body)
-    meta = body.byteslice(0, 4096).to_s.b[/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i, 1]
-    [charset, meta].each do |label|
+    [charset, *meta_charsets(body)].each do |label|
       encoding = encoding_named(label) and return encoding
     end
     Encoding::UTF_8
@@ -60,7 +60,7 @@ class Import::Fetch
     label = label.to_s.strip
     return if label.empty? || PSEUDO.include?(label.downcase)
     encoding = Encoding.find(label)
-    return if encoding.nil? || encoding.dummy?
+    return if encoding.nil? || encoding.dummy? || encoding == Encoding::BINARY
     # Browsers read the Latin-1 and ASCII labels as Windows-1252, and pages rely on it.
     [Encoding::ISO_8859_1, Encoding::US_ASCII].include?(encoding) ? Encoding::Windows_1252 : encoding
   rescue ArgumentError
@@ -72,8 +72,28 @@ class Import::Fetch
     new(limit).get(url)
   end
 
+  # Labels from <meta charset> and <meta http-equiv="content-type" content>,
+  # in document order, from the first 4 KB as browsers read them.
+  def self.meta_charsets(body)
+    body.byteslice(0, 4096).to_s.b.scan(/<meta\b[^>]*>/i).filter_map do |tag|
+      attributes = tag.scan(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/).to_h { |name, *values| [name.downcase, values.compact.first] }
+      attributes['charset'] || (parameters(attributes['content'])['charset'] if attributes['http-equiv'].to_s.casecmp?('content-type'))
+    end
+  end
+
   def self.native(ip)
     ip.ipv6? && ip.ipv4_mapped? ? ip.native : ip
+  end
+
+  # The parameters of a header value such as Content-Type, names downcased,
+  # quoted values unquoted. A quoted value is consumed whole, so a charset=
+  # inside it isn't mistaken for the real one; the first of a name wins.
+  def self.parameters(value)
+    value.to_s.sub(/\A[^;]*/, '').scan(/;\s*([^=;\s]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/).each_with_object({}) do |(name, raw), found|
+      raw = raw.strip
+      raw = raw[1...-1].gsub(/\\(.)/, '\\1') if raw.size > 1 && raw.start_with?('"') && raw.end_with?('"')
+      found[name.downcase] ||= raw
+    end
   end
 
   def self.transcode(body, charset)
@@ -100,6 +120,14 @@ class Import::Fetch
   # Timeout bounds the whole fetch, every hop and the time between bytes
   # included; the per-operation timeouts below only end a stall sooner. An
   # expiry unwinds through Net::HTTP#start, which closes the socket.
+  #
+  # The real bound is TIMEOUT + READ, not TIMEOUT: when the deadline lands
+  # mid-chunk, Net::HTTPResponse#read_chunked reads the chunk's CRLF in an
+  # ensure, under the read timeout last set, which is never more than READ.
+  # One gap remains: if the deadline lands inside the TLS handshake,
+  # Net::HTTP#connect's rescue doesn't see Timeout's internal exception and
+  # the half-open socket, held only in a local there, is left for the
+  # garbage collector to close.
   def get(url)
     @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + self.class::TIMEOUT
     Timeout.timeout(self.class::TIMEOUT) do
@@ -125,9 +153,7 @@ class Import::Fetch
 
   # [mime type, charset label]. A malformed header gives what it can.
   def content_type(header)
-    header = header.to_s
-    match  = header.match(/;\s*charset\s*=\s*(?:"([^"]*)"|([^;\s]*))/i)
-    [header.split(';').first.to_s.strip.downcase, (match[1] || match[2] if match).presence]
+    [header.to_s.split(';').first.to_s.strip.downcase, self.class.parameters(header)['charset'].presence]
   end
 
   # Net::HTTP's own decompression is off: its inflater buffers input it
@@ -141,12 +167,13 @@ class Import::Fetch
     end
   end
 
-  def read(uri, response)
+  def read(http, uri, response)
     inflater = inflater_for(uri, response['Content-Encoding'])
     wire = 0
     body = +''.b
     append = ->(bytes) { body << bytes; too_large! if body.bytesize > @limit }
     response.read_body do |chunk|
+      http.read_timeout = read_timeout
       wire += chunk.bytesize
       too_large! if wire > @limit
       if inflater.nil?
@@ -165,6 +192,8 @@ class Import::Fetch
   ensure
     inflater&.close
   end
+
+  def read_timeout = [self.class::READ, remaining].min
 
   def redirect_target(uri, response)
     location = response['Location'].presence or raise Import::Error, "#{uri.host} redirected without saying where."
@@ -188,7 +217,7 @@ class Import::Fetch
     http.max_retries   = 0
     http.ignore_eof    = false
     http.open_timeout  = remaining
-    http.read_timeout  = remaining
+    http.read_timeout  = read_timeout
     http.write_timeout = remaining
 
     http.start do
@@ -196,7 +225,7 @@ class Import::Fetch
         case response
         when Net::HTTPSuccess
           mime, charset = content_type(response['Content-Type'])
-          return Response.new(body: read(uri, response), charset:, content_type: mime, final_url: uri.to_s)
+          return Response.new(body: read(http, uri, response), charset:, content_type: mime, final_url: uri.to_s)
         when *REDIRECTED
           return redirect_target(uri, response)
         else

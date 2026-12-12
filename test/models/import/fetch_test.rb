@@ -16,6 +16,11 @@ class Import::FetchTest < ActiveSupport::TestCase
     TIMEOUT = 0.5
   end
 
+  class QuickReadFetch < LocalFetch
+    READ    = 0.15
+    TIMEOUT = 0.5
+  end
+
   # One canned response per path, served over a real socket so Net::HTTP's
   # chunking, decompression and streaming all run.
   class Server
@@ -273,6 +278,37 @@ class Import::FetchTest < ActiveSupport::TestCase
     assert_equal 'plain é', LocalFetch.call(url('/internal')).first
     assert_equal 'plain é', LocalFetch.call(url('/malformed')).first
     assert_includes LocalFetch.call(url('/fallback')).first, '½ cup'
+  end
+
+  test 'charset comes only from real declarations, and never a binary label' do
+    half = '<p>½ cup</p>'
+    serve(
+      '/data-attr' => Server.respond('200 OK', %(<meta name="x" data-charset="windows-1252">#{half}), 'Content-Type' => 'text/html'),
+      '/meta-attr' => Server.respond('200 OK', %(<meta name="x" data-charset="windows-1252"><meta charset="utf-8">#{half}), 'Content-Type' => 'text/html'),
+      '/binary' => Server.respond('200 OK', half, 'Content-Type' => 'text/html; charset=binary'),
+      '/ascii-8bit' => Server.respond('200 OK', half, 'Content-Type' => 'text/html; charset=ASCII-8BIT'),
+      '/in-quotes' => Server.respond('200 OK', half, 'Content-Type' => 'text/html; profile="a; charset=windows-1252; b"'),
+      '/escaped' => Server.respond('200 OK', "<p>\xBD cup</p>".b, 'Content-Type' => 'text/html; profile="a\\"; charset=x"; charset=windows-1252'),
+      '/http-equiv' => Server.respond('200 OK', %(<meta content="text/html; charset=windows-1252" http-equiv="Content-Type"><p>\xBD cup</p>).b, 'Content-Type' => 'text/html'),
+      '/next-meta' => Server.respond('200 OK', %(<meta charset="binary"><meta charset="windows-1252"><p>\xBD cup</p>).b, 'Content-Type' => 'text/html')
+    )
+    %w[/data-attr /meta-attr /binary /ascii-8bit /in-quotes /escaped /http-equiv /next-meta].each do |path|
+      body = LocalFetch.call(url(path)).first
+      assert_includes body, '<p>½ cup</p>', path
+      assert_not_includes body, 'Â', path
+    end
+  end
+
+  test 'the per-read timeout stays short, so a stall mid-chunk ends near the deadline' do
+    stall = lambda do |socket|
+      socket.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1000\r\nabc")
+      socket.flush
+      sleep 3
+    end
+    serve('/stall' => stall)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_raises(Import::Error) { QuickReadFetch.call(url('/stall')) }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.8
   end
 
   test 'ports outside 1 to 65535 are refused, on redirects too' do

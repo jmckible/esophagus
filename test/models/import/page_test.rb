@@ -61,12 +61,69 @@ class Import::PageTest < ActiveSupport::TestCase
      'viewport', 'my-widget', '<font'].each do |gone|
       assert_not_includes html, gone
     end
-    assert_includes html, '<a href="/recipes/stew">'
-    assert_includes html, '<img src="/images/stew-step.jpg" alt="Browned beef">'
+    assert_includes html, '<a>Permalink</a>'
     assert_includes html, '<ol start="3">'
-    assert_includes html, '<meta property="og:image" content="/og/stew.jpg">'
+    assert_includes html, '<meta property="og:image" content="https://example.com/og/stew.jpg">'
     assert_includes html, 'Widget text stays'
     assert_includes html, '"name":"Logged In Stew"'
+  end
+
+  test 'links, images and their URLs are not stored' do
+    html = Import::Page.new(<<~HTML, url: 'https://example.com/').html
+      <p><a href="https://example.com/account?token=signed-123">Account</a> <a href="javascript:steal()">Go</a></p>
+      <img src="https://cdn.example.com/private.jpg?sig=abc" alt="Plate"><picture><source srcset="/s.webp"></picture>
+    HTML
+    ['signed-123', 'javascript:', 'steal', 'private.jpg', 'sig=abc', 'srcset', '<img', 'href'].each { assert_not_includes html, it }
+    assert_includes html, '<a>Account</a>'
+  end
+
+  test 'content hidden by inline style is dropped before the style attribute is' do
+    page = Import::Page.new(<<~HTML, url: 'https://example.com/')
+      <div style="color: red; display: none">Account menu</div>
+      <span style="visibility:hidden !important">Shadow copy</span>
+      <p style="display:block">Visible step</p>
+    HTML
+    assert_equal 'Visible step', page.text
+    assert_not_includes page.html, 'Account menu'
+  end
+
+  test 'the stored recipe block holds only the fields read from it and an absolute image' do
+    page = Import::Page.new(<<~HTML, url: 'https://example.com/recipes/stew/')
+      <meta property="og:image" content="javascript:alert(1)">
+      <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":["Recipe","NewsArticle"],"name":"Stew","author":{"name":"Someone"},
+       "aggregateRating":{"ratingValue":"5"},"video":{"contentUrl":"https://v.example.com/x?sig=1"},
+       "image":"photo.jpg","recipeIngredient":["1 kg beef"]}
+      </script>
+    HTML
+    stored = JSON.parse(Nokogiri::HTML5(page.html).at('script').text)
+    assert_equal({ '@type' => 'Recipe', 'name' => 'Stew', 'recipeIngredient' => ['1 kg beef'], 'image' => 'https://example.com/recipes/stew/photo.jpg' }, stored)
+    assert_not_includes page.html, 'javascript'
+    assert_equal 'https://example.com/recipes/stew/photo.jpg', page.image_url
+
+    no_image = Import::Page.new('<script type="application/ld+json">{"@type":"Recipe","name":"Plain","image":"data:image/png;base64,AAAA"}</script>', url: 'https://example.com/')
+    assert_nil no_image.image_url
+    assert_not_includes no_image.html, 'data:'
+  end
+
+  test 'a relative image on a page without an http(s) address is dropped, not an error' do
+    page = Import::Page.new('<meta property="og:image" content="/soup.jpg"><p>Soup</p>', url: 'ftp://example.com/soup')
+    assert_nil page.image_url
+    assert_equal 'Soup', page.text
+    absolute = Import::Page.new('<meta property="og:image" content="https://cdn.example.com/soup.jpg">', url: 'ftp://example.com/soup')
+    assert_equal 'https://cdn.example.com/soup.jpg', absolute.image_url
+  end
+
+  test 'markup inside a recipe string cannot swallow the stored page' do
+    original = Import::Page.new(<<~HTML, url: 'https://example.com/')
+      <script type="application/ld+json">{"@type":"Recipe","name":"Trap <!--<script> & </script> >","description":"x"}</script>
+      <h1>Visible title</h1><p>Visible step.</p>
+    HTML
+    stored = Import::Page.new(original.html, url: original.url)
+    assert_equal "# Visible title\n\nVisible step.", original.text
+    assert_equal original.text, stored.text
+    assert_equal 'Trap <!--<script> & </script> >', stored.recipe_data['name']
+    assert_not_includes original.html, '<!--'
   end
 
   test 'hidden and editable content never reaches the text' do
