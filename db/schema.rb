@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_10_14_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_160100) do
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", precision: nil, null: false
@@ -74,6 +74,30 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_14_120000) do
     t.index ["recipe_id"], name: "index_cooks_on_recipe_id"
   end
 
+  create_table "imports", force: :cascade do |t|
+    t.integer "cookbook_id", null: false
+    t.integer "recipe_id"
+    t.integer "section_id"
+    t.string "url", null: false
+    t.string "final_url"
+    t.string "source", default: "fetch", null: false
+    t.text "body"
+    t.string "state", default: "pending", null: false
+    t.integer "attempt", default: 0, null: false
+    t.string "error"
+    t.json "changes", default: []
+    t.json "source_ingredients", default: []
+    t.string "model"
+    t.integer "input_tokens"
+    t.integer "output_tokens"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["cookbook_id", "url"], name: "index_imports_on_cookbook_id_and_url", unique: true
+    t.index ["cookbook_id"], name: "index_imports_on_cookbook_id"
+    t.index ["recipe_id"], name: "index_imports_on_recipe_id", unique: true
+    t.index ["section_id"], name: "index_imports_on_section_id"
+  end
+
   create_table "recipes", force: :cascade do |t|
     t.integer "cookbook_id"
     t.integer "cooks_count", default: 0
@@ -87,6 +111,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_14_120000) do
     t.string "kid_status"
     t.integer "book_id"
     t.integer "book_page"
+    t.boolean "trial", default: false, null: false
     t.index ["book_id"], name: "index_recipes_on_book_id"
     t.index ["cookbook_id"], name: "index_recipes_on_cookbook_id"
     t.index ["parent_id"], name: "index_recipes_on_parent_id"
@@ -116,6 +141,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_14_120000) do
 
   add_foreign_key "active_storage_variant_records", "active_storage_blobs", column: "blob_id"
   add_foreign_key "cooks", "recipes"
+  add_foreign_key "imports", "cookbooks"
+  add_foreign_key "imports", "recipes"
+  add_foreign_key "imports", "sections", on_delete: :nullify
   add_foreign_key "recipes", "recipes", column: "parent_id"
   add_foreign_key "sections", "cookbooks"
   add_foreign_key "users", "cookbooks"
