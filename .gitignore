@@ -46,3 +46,15 @@ yarn-debug.log*
 
 # Claude Code worktrees, where a build works on its branch
 /.claude/worktrees/
+
+# Recipe import eval: third-party page bodies and the cookbook snapshot, run
+# output, reports and the local harness approval. The harness, case list and
+# _state.json are committed.
+/.claude/hillclimb/import/_fixtures/
+/.claude/hillclimb/import/_sanity/
+/.claude/hillclimb/import/baseline/
+/.claude/hillclimb/import/v[0-9]*/
+/.claude/hillclimb/import/report.html
+/.claude/hillclimb/import/state.json
+/.claude/hillclimb/import/trajectory/
+/.claude/hillclimb/import/harness/.approved_sha

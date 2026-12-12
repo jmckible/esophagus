@@ -1,0 +1,28 @@
+{
+  "schema": "hillclimb/v2",
+  "metrics": [
+    { "id": "quantity_fidelity", "label": "Qty fidelity", "kind": "binary" },
+    { "id": "method_fidelity", "label": "Method fidelity", "kind": "binary" },
+    { "id": "detection", "label": "Detection", "kind": "binary" },
+    { "id": "usable_import", "label": "Usable import", "kind": "binary" },
+    { "id": "shape", "label": "Shape", "kind": "binary" },
+    { "id": "shape_raw", "label": "Shape (raw)", "kind": "binary" },
+    { "id": "chips", "label": "Chips", "kind": "float", "scale": 1 },
+    { "id": "section", "label": "Section", "kind": "binary" },
+    { "id": "quantity_recall", "label": "Qty recall", "kind": "float", "scale": 1 },
+    { "id": "mise", "label": "Mise", "kind": "binary" },
+    { "id": "quantities_in_steps", "label": "Qty in steps", "kind": "binary" },
+    { "id": "timing", "label": "Timing", "kind": "binary" },
+    { "id": "voice", "label": "Voice", "kind": "binary" },
+    { "id": "changes_reported", "label": "Changes", "kind": "binary" }
+  ],
+  "perf_fields": [
+    { "id": "latency_s", "label": "Format s", "unit": "s" },
+    { "id": "in_tokens", "label": "In tokens" },
+    { "id": "out_tokens", "label": "Out tokens" },
+    { "id": "judge_latency_s", "label": "Judge s", "unit": "s" },
+    { "id": "chip_count", "label": "Chips" }
+  ],
+  "harness_paths": ["harness/*.rb", "_fixtures/cookbook.json", "_fixtures/pages/*"],
+  "app_paths": ["app/models/timing_chip.rb", "app/models/import/page.rb", "app/models/claude/cli.rb"]
+}
