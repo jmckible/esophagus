@@ -3,6 +3,7 @@ git_source(:github) { |repo| "https://github.com/#{repo}.git" }
 
 ruby '4.0.10'
 
+gem 'anthropic'
 gem 'bcrypt', '3.1.22'
 gem 'bootsnap', '1.26.1', require: false
 gem 'kamal'

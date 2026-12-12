@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Test Lentil Soup</title>
+  <meta property="og:image" content="https://cdn.example.com/og.jpg">
+  <style>body { color: red; }</style>
+  <script>window.__STATE__ = { account: "someone@example.com" };</script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Recipe",
+    "name": "Test Lentil Soup",
+    "description": "A plain soup for tests.",
+    "image": "/images/soup.jpg",
+    "author": { "@type": "Person", "name": "Nobody" },
+    "recipeYield": "4 servings",
+    "prepTime": "PT10M",
+    "cookTime": "PT40M",
+    "totalTime": "PT50M",
+    "recipeIngredient": ["1 cup lentils", "4 cups water", "1 tsp salt"],
+    "recipeInstructions": [
+      { "@type": "HowToStep", "text": "Rinse the lentils.", "url": "https://example.com/soup#step1", "image": "https://example.com/step1.jpg" },
+      { "@type": "HowToStep", "text": "Simmer with the water for 40 minutes." }
+    ],
+    "aggregateRating": { "@type": "AggregateRating", "ratingValue": "4.5" }
+  }
+  </script>
+</head>
+<body>
+  <nav><ul><li><a href="/">Home</a></li><li><a href="/recipes">Recipes</a></li></ul></nav>
+  <!-- a comment that should not be stored -->
+  <article>
+    <h1>Test   Lentil
+      Soup</h1>
+    <p>A plain soup&nbsp;for tests.</p>
+    <h2>Ingredients</h2>
+    <ul>
+      <li>1 cup lentils</li>
+      <li>4 cups water
+        <ul><li>or stock</li></ul>
+      </li>
+      <li><p>1 tsp salt</p></li>
+    </ul>
+    <h2>Directions</h2>
+    <ol>
+      <li>Rinse the lentils.</li>
+      <li>Simmer with the water<br>for 40 minutes.</li>
+    </ol>
+    <p>Serve hot.</p>
+  </article>
+  <noscript>Turn on JavaScript</noscript>
+  <svg><text>icon</text></svg>
+  <iframe src="https://ads.example.com"></iframe>
+  <template><p>template text</p></template>
+  <form action="/comments">
+    <label>Email</label>
+    <input type="email" name="email" value="someone@example.com">
+    <input type="hidden" name="token" value="secret-token">
+    <textarea name="comment">draft comment</textarea>
+    <select name="rating"><option value="5" selected>five stars</option></select>
+    <button>Post</button>
+  </form>
+</body>
+</html>

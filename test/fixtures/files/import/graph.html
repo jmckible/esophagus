@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "WebSite", "name": "Example Kitchen" },
+      { "@type": "WebPage", "name": "Graph Salad" },
+      {
+        "@type": "Recipe",
+        "name": "Graph Salad",
+        "image": { "@type": "ImageObject", "url": "https://cdn.example.com/salad.jpg", "width": 1200 },
+        "recipeIngredient": ["1 head lettuce"],
+        "recipeInstructions": [
+          {
+            "@type": "HowToSection",
+            "name": "Dressing",
+            "itemListElement": [
+              { "@type": "HowToStep", "text": "Whisk the oil and vinegar.", "url": "https://example.com/salad#1" }
+            ]
+          },
+          {
+            "@type": "HowToSection",
+            "name": "Salad",
+            "itemListElement": [
+              { "@type": "HowToStep", "text": "Toss the lettuce with the dressing." }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body><h1>Graph Salad</h1></body>
+</html>

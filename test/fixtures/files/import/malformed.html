@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta property="og:image" content="//cdn.example.com/og-malformed.jpg">
+  <script type="application/ld+json">
+  { "@type": "Recipe", "name": "Broken", }
+  </script>
+  <script type="application/ld+json">
+  { "@context": "https://schema.org", "@type": "Recipe", "name": "Second Block Wins" }
+  </script>
+</head>
+<body><h1>Malformed</h1></body>
+</html>
