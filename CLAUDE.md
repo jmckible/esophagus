@@ -29,12 +29,15 @@ Every page except `/login` and the public cookbook/recipe pages needs the encryp
 **Cookbook** → **Book** ← **Recipe** (printed source, with `book_page`)
 **Cookbook** → **Section** (organizing recipes)
 **Cookbook** → **User** (email/password auth)
+**Cookbook** → **Import** → **Recipe** (a page fetched and rewritten into a trial recipe)
 
 **Recipe statistics** (`app/models/recipe.rb`):
 - `favorite?`: 12+ cooks
 - `forgotten?`: a favorite not cooked in 45+ days that is between 2.5x and 6x its expected interval. Past 6x it ages out, on the theory that you've moved on rather than forgotten it. `not_kid_friendly` recipes are never forgotten, since dropping those was deliberate.
 - `family_last_cooked_on`: max across parent + variants
 - `kid_status`: string enum. `nil` means not yet assessed, which is different from `not_kid_friendly`.
+
+**Trial recipes:** `recipes.trial` marks a recipe held for trying: no section, no parent (a check constraint, `recipes_trial_stands_alone`), listed under Trying on the index and absent from public pages. `Recipe.kept` is everything else, and is the scope for anything public or exported. `Recipe#keep(section)` and `Recipe#discard` recheck `trial?` under the row lock, so a stale tab can't delete a kept recipe.
 
 **Recipe variants:** Self-referential `parent_id`. Base recipes have nil parent, variants point to base. Variants can't have their own variants (enforced by validation).
 
@@ -45,6 +48,15 @@ Every page except `/login` and the public cookbook/recipe pages needs the encryp
 **Public pages:** `Public::` controllers, mounted at the root path (`namespace :public, path: nil`). Cookbooks are looked up by `Cookbook#param` (a slug), not by id.
 
 **URL shortcuts:** `/r/123` is the authenticated recipe path.
+
+**Recipe import:** `docs/plans/recipe-import.md` is the design. `Import.start(cookbook, url:, body:, source:)` queues `ImportJob`; `Import#run` fetches (`Import::Fetch`), cleans (`Import::Page`), has Claude rewrite the page into the house format (`Import::Format`), and makes a trial recipe.
+- **Attempts:** every write a job makes is conditional on the row still being `running` at its attempt number, so a retry or a second execution can't clobber the first. Keep that when adding a write.
+- **Fetch:** `Import::Fetch` is the only way the app fetches a URL it was given (pages and photos). It refuses anything not globally routable, tailnet addresses included, and pins the resolved address. Sites behind a browser check (Serious Eats) fail with a message; they are imported by pasting the page or through the Shortcut, and the check is not to be worked around.
+- **Stored bodies** are cleaned before the first write: no scripts, links, images or hidden content.
+- **Claude:** `Claude.call` uses the `anthropic` gem in production (`ANTHROPIC_API_KEY`) and `claude -p` on the subscription everywhere else; `CLAUDE_VIA=api|cli` overrides.
+- **Chips:** `TimingChip` is the timeline's chip grammar in Ruby. It and `timeline_controller.js` must agree on `test/fixtures/files/timing_chips.json`; change both together.
+- **Shortcut:** `POST /imports` with `Authorization: Bearer <users.import_token>` and JSON `{url, body}` (`docs/import-shortcut.md`). A bearer request is token-only, honoured on that one action, and the only request that skips CSRF.
+- **Eval:** `.claude/hillclimb/import/` holds the cases, checks, judge and runner; `cases.md` lists the cases and the commands are in `harness/runner.rb`. Page bodies and run output are git-ignored.
 
 **Counter cache:** `Cook` uses `counter_cache: :cooks_count`. Never set it manually. Bulk deletes (`delete_all`) bypass callbacks and break the cache. Deleting a cook exists only to undo a misclicked recent one, so the delete control stays on the Recent row: none on history views, and no density traded for it.
 

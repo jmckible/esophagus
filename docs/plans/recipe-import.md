@@ -4,6 +4,20 @@ Paste a recipe URL and get it back in the house format (`docs/recipe-format.md`)
 
 Reviewed by Codex at design time (2026-12-12); its findings are folded in below.
 
+## As built
+
+Where the build departed from the plan below, after Codex reviews of each piece:
+
+- **`imports.adjustments`**, not `changes`, which Active Record reserves. The model's output field is still `changes`.
+- **A `running` state.** `run` moves its attempt from pending to running in one statement and every later write requires running at that attempt, so two executions of one attempt can't mix their sources.
+- **Sites behind a browser check** (Serious Eats, 33 of the 109 linked recipes) can't be fetched from the server. The failed import leads with pasting the page; the Shortcut sends the page as Safari rendered it.
+- **Stored bodies keep less** than planned: no link or image addresses, no inline-hidden content, and a recipe block rebuilt from the fields read, as plain text.
+- **The fetch deadline** is 20 s plus up to two 5 s reads of chunk cleanup, not an absolute 20 s.
+- **`TimingChip`** ports the timeline's chip grammar to Ruby, and the timeline was made as strict: a chip must be wholly a duration. Steps before the first timed step take the start time.
+- **`quantity_recall`** matches by ingredient and unit and consumes each amount once. It is an eval metric only; nothing on the trial page uses it yet.
+- **The eval** has 32 cases, a run identity (prompt, schema, model, effort, input, grader), a fixed case grid where a failure scores zero, and `usable_import` beside the planned metrics. The judge's reading of four format rules is recorded in `cases.md` pending the owner.
+- **Not yet done:** the owner's two sign-offs and every sweep; a live Anthropic API call; the Shortcut on a phone; production.
+
 ## Decisions
 
 - **The app fetches; the model only rewrites.** One GET from Rails, then one Claude call with no tools. The body stays ours to cache, re-run and check against.
