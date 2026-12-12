@@ -1,10 +1,10 @@
 require 'digest'
 
-# A fixed corpus the grader's behaviour is fingerprinted on. Import::Format
-# holds both the prompt a variant tunes and the checks that grade it
-# (sanitize, shape_problems), so the file can't be hashed whole; instead the
-# run records what those checks, the chip grammar and this harness's own
-# markup check say about these probes, and two runs whose fingerprints differ
+# A fixed corpus the grader's behaviour is fingerprinted on: what
+# Import::Markup (sanitize, shape_problems), the chip grammar and this
+# harness's own markup check say about these probes. The gate hashes
+# Import::Markup whole; this is a second line, catching a behaviour change
+# from anything those checks call, and two runs whose fingerprints differ
 # aren't compared.
 module ImportEval
   module Probes
@@ -35,6 +35,22 @@ module ImportEval
       HOUSE.sub('<li>5 g salt</li>', '<li></li>'),
       HOUSE + '<ol><li>Second list.</li></ol>',
       "#{HOUSE}stray text",
+      HOUSE.sub('<li>250 g flour</li>', '<li><span>2</span>50 g flour</li>'),
+      HOUSE.sub('<li>250 g flour</li>', '<li>2<em>50</em> g flour</li>'),
+      HOUSE.sub('<li>5 g salt</li>', '<li><b>1</b>½ t salt</li>'),
+      HOUSE.sub('<li>1 T oil</li>', '<li><a href="/x">1</a> T oil</li>'),
+      HOUSE.sub('<li>Oil the pan with 1 T oil.</li>', '<li>1) Oil the pan with 1 T oil.</li>'),
+      HOUSE.sub('<li>Oil the pan with 1 T oil.</li>', '<li>3)Oil the pan.</li>'),
+      HOUSE.sub('<code>+5 min</code> Turn.', '<code>+5 min</code> 2. Turn.'),
+      HOUSE.sub('<code>+5 min</code> Turn.', '<code>+5 min</code> 2) Turn.'),
+      HOUSE.sub('<li>Oil the pan with 1 T oil.</li>', '<li>1.5 c oil, warmed.</li>'),
+      '<h2>Ingredients</h2><ul><li>1 egg</li><li>1 T butter</li></ul><h2>Directions</h2><ol><li>Melt 1 T butter.</li><li><code>3 min</code> Fry 1 egg.</li></ol>',
+      '<h2>Ingredients</h2><ul><li>1 egg</li></ul><h2>Directions</h2><ol><li>Fry 1 egg.</li></ol>',
+      '<h2>Ingredients</h2><ul><li>1 egg<li>1 T butter</ul><h2>Directions</h2><ol><li>Fry.</ol>',
+      '<h2>Ingredients</h2><ul>loose text<li>1 egg</li></ul><h2>Directions</h2><ol><li>Fry.</li></ol>',
+      '<h2>Ingredients</h2><ul><li>1 egg</li></ul><h2>Directions</h2><ol><p>Fry.</p></ol>',
+      '<h2>Ingredients</h2><ul><li>1 egg<ul><li>1 T butter</li></ul></li></ul><h2>Directions</h2><ol><li>Fry.</li></ol>',
+      '<h2>Ingredients</h2><ol><li>1 egg</li></ol><h2>Directions</h2><ol><li>Fry.</li></ol>',
       '<p>I don\'t know.</p>',
       ''
     ].freeze
@@ -47,8 +63,8 @@ module ImportEval
     def self.behaviour
       {
         html: HTML.map do |html|
-          clean = Import::Format.sanitize(html)
-          { clean:, shape: Import::Format.shape_problems(clean), shape_raw: Import::Format.shape_problems(html), markup: Checks.markup_problems(html) }
+          clean = Import::Markup.sanitize(html)
+          { clean:, shape: Import::Markup.shape_problems(clean), shape_raw: Import::Markup.shape_problems(html), markup: Checks.markup_problems(html) }
         end,
         chips: CHIPS.map { TimingChip.parse(it)&.then { |c| [c.kind.to_s, c.minutes.to_r.to_s] } }
       }

@@ -5,10 +5,15 @@
 #
 #   bin/rails runner .claude/hillclimb/import/harness/runner.rb --variant vN --reps 2
 #     [--input page|article|data] [--model ID] [--effort LEVEL] [--cases id,id] [--concurrency 3]
-#     [--timeout-s 1200] [--no-judge] [--against VARIANT] [--summarize] [--approve-harness]
+#     [--timeout-s 1200] [--no-judge] [--against VARIANT] [--cross-backend] [--summarize] [--approve-harness]
 #     [--null | --constant | --oracle]   no model calls; write to _sanity/<mode>/
 #
 # --approve-harness is the owner's: it records the digest the gate checks.
+#
+# Exit status, from the whole planned grid once the run ends: 0 every cell
+# completed; 3 finished, with cells whose Format call failed (scored as
+# fails); 4 not finished: a harness error, judging outstanding, or cells
+# never started; 2 the gate refused; 1 the run was refused before starting.
 require 'optparse'
 require 'digest'
 
@@ -27,9 +32,10 @@ OptionParser.new do |o|
   o.on('--reps N', Integer) { opts[:reps] = it }
   o.on('--cases IDS') { opts[:cases] = it.split(',') }
   o.on('--concurrency N', Integer) { opts[:concurrency] = it }
-  o.on('--timeout-s N', Integer) { opts[:timeout] = it }
+  o.on('--timeout-s N', Integer, 'Ceiling on one Format call and its grading') { opts[:timeout] = it }
   o.on('--no-judge') { opts[:judge] = false }
   o.on('--against VARIANT', 'Paired comparison in the summary') { opts[:against] = it }
+  o.on('--cross-backend', 'Allow the comparison across the CLI and the API') { opts[:cross_backend] = true }
   o.on('--summarize', 'Print the summary of what is on disk; run nothing') { opts[:summarize] = true }
   o.on('--null', 'Empty output for every case, no model call') { opts[:mode] = 'null' }
   o.on('--constant', 'The same well-formed recipe for every case, no model call') { opts[:mode] = 'constant' }
@@ -49,10 +55,10 @@ LABEL     = SYNTHETIC ? "_sanity/#{opts[:mode]}" : opts[:variant]
 # --- harness integrity gate --------------------------------------------------------------------
 # The digest covers this runner, _state.json, every file its harness_paths
 # globs match (the harness code, the cookbook snapshot, the stored pages) and
-# its app_paths: the app code the grading reads (the chip grammar, the page
-# cleaner, the CLI backend). Import::Format is left out because it holds the
-# prompt a variant tunes; its checks are fingerprinted by behaviour instead
-# (probes.rb), in the run identity below.
+# its app_paths: the app code that grades or serves (the markup checks, the
+# chip grammar, the page cleaner, both Claude backends). Import::Format is
+# left out because it holds the prompt a variant tunes; what it sends is in
+# the run identity below.
 state_path = File.join(FLOW_DIR, '_state.json')
 STATE = JSON.parse(File.read(state_path))
 abort '_state.json lists no harness_paths' if STATE['harness_paths'].blank?
@@ -78,7 +84,7 @@ ImportEval.check!(ImportEval::Cookbook.snapshot)
 def summarize(opts)
   against = opts[:against] && { dir: File.join(FLOW_DIR, opts[:against]), label: opts[:against] }
   against ||= { dir: File.join(FLOW_DIR, 'baseline'), label: 'baseline' } unless opts[:variant] == 'baseline' || SYNTHETIC
-  puts ImportEval::Stats.summarize(OUT_DIR, label: LABEL, against:)
+  puts ImportEval::Stats.summarize(OUT_DIR, label: LABEL, against:, cross_backend: opts[:cross_backend])
 end
 
 if opts[:summarize]
@@ -98,13 +104,15 @@ module ImportEval
   end
 
   # A reply set on the thread stands in for the model: the synthetic modes,
-  # and a cached output whose grading failed before. In a synthetic mode
-  # nothing reaches a backend.
+  # and a cached output being re-graded. In a synthetic mode nothing reaches
+  # a backend. Through the API, server-side fallbacks are off, so a refusal
+  # fails the cell instead of being answered by another model.
   module ClaudeStub
-    def call(**)
+    def call(**kwargs)
       reply = Thread.current[:eval_reply]
       return reply if reply
       raise 'a synthetic run tried to call Claude' if SYNTHETIC
+      kwargs[:fallbacks] = false if backend == Claude::Api
       super
     end
   end
@@ -131,36 +139,74 @@ Claude::Api.singleton_class.prepend ImportEval::ApiRecorder
 
 def sha(text) = Digest::SHA256.hexdigest(text.to_s)
 
-# --- run identity: what this run's results depend on ----------------------------------------------
-# The request half is rendered from a fixed probe page against the snapshot
-# cookbook, so a change to the frame, the format doc, the examples, the user
-# prompt or the schema changes it. A directory holds one identity: resuming
-# under another is refused.
-PROBE_PAGE = <<~HTML.freeze
-  <html><head><script type="application/ld+json">{"@type":"Recipe","name":"Probe","recipeIngredient":["1 cup flour"],"recipeInstructions":[{"@type":"HowToStep","text":"Mix."}]}</script></head>
-  <body><main><article><h1>Probe</h1><p>1 cup flour</p><p>Mix.</p></article></main><footer>Footer</footer></body></html>
-HTML
+PAGES = File.join(FLOW_DIR, '_fixtures', 'pages')
 
-def request_identity(opts)
-  cookbook = ImportEval::Cookbook.build_for(id: 'probe')
-  format = Import::Format.new(Import::Page.new(PROBE_PAGE, url: 'https://example.com/probe'), cookbook:, variant: opts[:input], model: opts[:model], effort: opts[:effort])
-  { 'format_system' => sha(format.system_prompt), 'format_prompt' => sha(format.prompt), 'format_schema' => sha(format.schema.to_json) }
+def page_for(kase) = Import::Page.new(File.read(File.join(PAGES, "#{kase[:id]}.html")), url: kase[:url])
+
+def format_for(kase, page, opts)
+  Import::Format.new(page, cookbook: ImportEval::Cookbook.build_for(kase), variant: opts[:input], model: opts[:model], effort: opts[:effort])
+end
+
+def request_of(format) = { 'system' => format.system_prompt, 'prompt' => format.prompt, 'schema' => format.schema }
+
+def request_sha(request) = sha(JSON.generate(request.values_at('system', 'prompt', 'schema')))
+
+# --- run identity ---------------------------------------------------------------------------------
+# A directory holds one configuration, IDENTITY, whose digest is stamped on
+# every output, row and error it holds, and one effective request per case
+# (system prompt, user prompt and schema as Format renders them for that
+# page), whose hash is stamped beside it. Nothing made under another digest
+# or request is resumed, reused or summarised.
+cases = ImportEval::CASES
+cases = cases.select { opts[:cases].include?(it[:id]) } if opts[:cases]
+abort "No such cases: #{(opts[:cases] - cases.map { it[:id] }).join(', ')}" if opts[:cases] && cases.size != opts[:cases].size
+if opts[:mode] == 'oracle'
+  skipped = cases.select { it[:kind] == 'unformatted' }
+  puts "oracle: no owner rewrite for #{skipped.map { it[:id] }.join(', ')}; skipped" if skipped.any? && !opts[:worker]
+  cases -= skipped
 end
 
 ImportEval::Cookbook.connect!
+backend  = SYNTHETIC ? 'none' : Claude.backend.name
 IDENTITY = {
-  'mode' => opts[:mode], 'model' => opts[:model], 'effort' => opts[:effort], 'input' => opts[:input],
-  'backend' => (SYNTHETIC ? 'none' : Claude.backend.name), **request_identity(opts),
+  'mode' => opts[:mode], 'model' => opts[:model], 'effort' => opts[:effort], 'input' => opts[:input], 'backend' => backend,
+  'fallbacks' => backend == 'Claude::Api' ? 'off' : 'n/a',
   'judge' => (ImportEval::Judge.identity if opts[:judge]), 'judge_model' => (ImportEval::Judge::MODEL if opts[:judge]),
   'grader' => ImportEval::Probes.fingerprint, 'harness' => HARNESS_SHA
 }.freeze
+DIGEST = ImportEval::Stats.digest(IDENTITY)
 
 FileUtils.mkdir_p [File.join(OUT_DIR, 'traces'), File.join(OUT_DIR, 'outputs'), File.join(OUT_DIR, 'judge')]
-config_path = File.join(OUT_DIR, 'run.json')
-if File.exist?(config_path)
-  existing = JSON.parse(File.read(config_path))
-  differs = IDENTITY.keys.select { existing['identity']&.dig(it) != IDENTITY[it] }
-  abort "#{LABEL} was run under a different identity (#{differs.join(', ')}). Use a new variant." if differs.any?
+manifest_path = File.join(OUT_DIR, 'run.json')
+
+if opts[:worker]
+  manifest = JSON.parse(File.read(manifest_path))
+  abort "worker: #{LABEL}'s manifest is #{manifest['digest'][0, 12]}, this process is #{DIGEST[0, 12]}" unless manifest['digest'] == DIGEST
+  REQUESTS = manifest['requests'].freeze
+else
+  # One run per directory at a time: the lock is held until this process exits.
+  LOCK = File.open(File.join(OUT_DIR, 'run.lock'), File::RDWR | File::CREAT)
+  abort "#{LABEL} is being run by another process." unless LOCK.flock(File::LOCK_EX | File::LOCK_NB)
+
+  requests = cases.to_h { |kase| [kase[:id], request_sha(request_of(format_for(kase, page_for(kase), opts)))] }
+  existing = JSON.parse(File.read(manifest_path)) if File.exist?(manifest_path)
+  if existing
+    if existing['digest'] != DIGEST
+      differs = IDENTITY.keys.select { existing.dig('identity', it) != IDENTITY[it] }
+      abort "#{LABEL} was run under a different identity (#{differs.join(', ').presence || 'digest'}). Use a new variant."
+    end
+    changed = requests.select { |id, digest| existing['requests'].key?(id) && existing['requests'][id] != digest }.keys
+    abort "#{LABEL}: Format now sends a different request for #{changed.join(', ')}. Use a new variant." if changed.any?
+  end
+  problems = ImportEval::Stats.artifact_problems(OUT_DIR, existing)
+  abort "#{LABEL} can't be resumed: #{problems.first(5).join('; ')}#{" (and #{problems.size - 5} more)" if problems.size > 5}" if problems.any?
+
+  grid = (existing&.dig('grid').to_a + cases.product((0...opts[:reps]).to_a).map { |kase, rep| [kase[:id], rep] }).uniq.sort
+  REQUESTS = (existing&.dig('requests') || {}).merge(requests).freeze
+  manifest = { digest: DIGEST, identity: IDENTITY, requests: REQUESTS, requests_digest: sha(REQUESTS.sort.to_json), grid:,
+               gate_files: GATE_COUNT, created_at: existing&.dig('created_at') || Time.now.iso8601, updated_at: Time.now.iso8601 }
+  File.write "#{manifest_path}.tmp", JSON.pretty_generate(manifest)
+  File.rename "#{manifest_path}.tmp", manifest_path
 end
 
 RESULTS = File.join(OUT_DIR, 'results.jsonl')
@@ -173,12 +219,18 @@ def append(path, row)
   end
 end
 
+def record_error(kase, rep, failure_class:, phase:, error:, **extra)
+  append ERRORS, { prompt_id: kase[:id], rep:, digest: DIGEST, request_sha: REQUESTS[kase[:id]], failure_class:, phase:, error:, **extra, at: Time.now.iso8601 }
+  puts "  x #{kase[:id]} rep#{rep}: #{failure_class} (#{phase}): #{error.to_s.truncate(160)}"
+end
+
 def failure_class_for(message)
   case message
   when /usage limit|limit reached|out of extra usage/i then 'rate_limited'
   when /took longer/i then 'timeout'
   when /overloaded|rate.?limit|429|529|5\d\d|ECONNRESET|socket hang up/i then 'transient'
   when /max.?tokens|output token|ran past/i then 'truncated'
+  when /declined this request|refus/i then 'refused'
   else 'serving_error'
   end
 end
@@ -191,7 +243,7 @@ def synthetic_output(kase, mode)
   when 'null' then blank
   when 'constant'
     body = ImportEval::Cookbook.snapshot['examples']['8']
-    blank.merge('name' => 'Pulled Pork', 'instructions' => Import::Format.sanitize(ActionText::Content.new(body).to_html), 'section_id' => '10')
+    blank.merge('name' => 'Pulled Pork', 'instructions' => Import::Markup.sanitize(ActionText::Content.new(body).to_html), 'section_id' => '10')
   when 'oracle'
     return blank.merge('recipe_found' => false, 'problem' => 'The page holds no recipe.') if kase[:kind] == 'none'
     owner = ImportEval::Cookbook.snapshot['owner'][kase[:recipe_id].to_s] or raise "oracle: no owner rewrite for #{kase[:id]}"
@@ -212,32 +264,31 @@ def usage_from(raw)
   %w[input_tokens output_tokens cache_read_input_tokens cache_creation_input_tokens].index_with { usage[it].to_i }
 end
 
-# [Format, Result, call record]. A real call is cached under outputs/ the
-# moment it returns, with the request that produced it, so a grading failure
-# re-grades the same output on resume; a cached output from another request
-# is refused.
-def format_case(kase, rep, page, cookbook, opts, deadline)
-  format  = Import::Format.new(page, cookbook:, variant: opts[:input], model: opts[:model], effort: opts[:effort])
-  request = { 'system' => format.system_prompt, 'prompt' => format.prompt, 'schema' => format.schema }
-  shas    = { 'system_sha' => sha(request['system']), 'prompt_sha' => sha(request['prompt']), 'schema_sha' => sha(request['schema'].to_json) }
-  cache   = File.join(OUT_DIR, 'outputs', "#{kase[:id]}_rep#{rep}.json")
-  cached  = JSON.parse(File.read(cache)) if File.exist?(cache)
-  if cached && cached.values_at(*shas.keys) != shas.values
-    raise ImportEval::CaseError.new("cached output #{File.basename(cache)} was made from a different request", failure_class: 'harness_error', phase: 'format')
-  end
+# [Result, call record]. A real call is cached under outputs/ the moment it
+# returns, with the request that produced it and this run's digest, so a
+# grading or judging failure re-grades the same output on resume.
+def format_case(kase, rep, format, opts, deadline, state)
+  request = request_of(format)
+  digest  = request_sha(request)
+  raise "Format's request for #{kase[:id]} differs from the manifest's" unless digest == REQUESTS[kase[:id]]
+
+  cache  = File.join(OUT_DIR, 'outputs', "#{kase[:id]}_rep#{rep}.json")
+  cached = JSON.parse(File.read(cache)) if File.exist?(cache)
+  raise "cached output #{File.basename(cache)} was made under another identity or request" if cached && cached.values_at('digest', 'request_sha') != [DIGEST, digest]
 
   if cached || SYNTHETIC
     output = cached ? cached['output'] : synthetic_output(kase, opts[:mode])
     Thread.current[:eval_reply] = Claude::Reply.new(output:, model: cached ? cached['model'] : "synthetic-#{opts[:mode]}",
                                                     input_tokens: cached&.dig('input_tokens').to_i, output_tokens: cached&.dig('output_tokens').to_i)
-    record = cached ? cached.merge('cached' => true) : { 'attempts' => 0, 'latency_s' => 0, 'model' => "synthetic-#{opts[:mode]}", **shas, 'request' => request }
-    return [format, format.call, record]
+    record = cached ? cached.merge('cached' => true) : { 'attempts' => 0, 'latency_s' => 0, 'model' => "synthetic-#{opts[:mode]}", 'request' => request }
+    return [format.call, record]
   end
 
   attempts = 0
   begin
     attempts += 1
     Thread.current[:eval_raw] = nil
+    state[:phase] = 'format'
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     result  = format.call
     latency = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
@@ -248,7 +299,10 @@ def format_case(kase, rep, page, cookbook, opts, deadline)
       retry
     end
     raise ImportEval::CaseError.new(e.message, failure_class: failure, phase: 'format', attempts:)
+  rescue Import::Error => e
+    raise ImportEval::CaseError.new(e.message, failure_class: 'refused_by_app', phase: 'format', attempts:)
   end
+  state[:phase] = 'grade'
 
   raw    = Thread.current[:eval_raw] or raise 'the backend answered but the recorder saw nothing: has Claude::Cli.parse or Claude::Api.reply_for moved?'
   served = served_from(raw)
@@ -258,33 +312,19 @@ def format_case(kase, rep, page, cookbook, opts, deadline)
     raise ImportEval::CaseError.new("served by #{served}, not #{opts[:model]}", failure_class: 'served_model_mismatch', phase: 'format', attempts:, model: served, usage:)
   end
   if usage['output_tokens'].zero? || usage.values_at('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens').sum.zero? || latency <= 0
-    raise ImportEval::CaseError.new("a reply without usage or timing: #{usage.inspect}", failure_class: 'harness_error', phase: 'format', attempts:, model: served)
+    raise "a reply without usage or timing: #{usage.inspect}"
   end
 
   reply  = format.reply
   body   = raw['body'] || {}
-  record = { 'output' => reply.output, 'model' => served, 'backend' => raw['backend'], 'input_tokens' => reply.input_tokens, 'output_tokens' => reply.output_tokens,
-             'usage' => usage, 'latency_s' => latency.round(2), 'attempts' => attempts, 'stop_reason' => raw['stop_reason'] || body['stop_reason'] || body['subtype'],
+  record = { 'digest' => DIGEST, 'request_sha' => digest, 'output' => reply.output, 'model' => served, 'backend' => raw['backend'],
+             'input_tokens' => reply.input_tokens, 'output_tokens' => reply.output_tokens, 'usage' => usage, 'latency_s' => latency.round(2),
+             'attempts' => attempts, 'stop_reason' => raw['stop_reason'] || body['stop_reason'] || body['subtype'],
              'duration_ms' => body['duration_ms'], 'duration_api_ms' => body['duration_api_ms'], 'cost_usd' => body['total_cost_usd'],
-             'model_usage' => body['modelUsage'], 'at' => Time.now.iso8601, **shas, 'request' => request }
-  File.write cache, JSON.pretty_generate(record)
-  [format, result, record]
-end
-
-def judge_case(kase, page, result, deadline)
-  prompt = ImportEval::Judge.prompt(kase, page_text: page.text(:page), block: page.recipe_data,
-                                    name: result.name, instructions: result.instructions, changes: result.changes)
-  attempts = 0
-  begin
-    attempts += 1
-    [ImportEval::Judge.grade(prompt, timeout: [[deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 60].max, ImportEval::Judge::TIMEOUT].min), prompt, attempts]
-  rescue ImportEval::Judge::Error => e
-    if e.failure_class == 'transient' && attempts < 3
-      sleep backoff(attempts)
-      retry
-    end
-    raise ImportEval::CaseError.new(e.message, failure_class: e.failure_class, phase: 'judge', attempts:)
-  end
+             'model_usage' => body['modelUsage'], 'at' => Time.now.iso8601, 'request' => request }
+  File.write "#{cache}.tmp", JSON.pretty_generate(record)
+  File.rename "#{cache}.tmp", cache
+  [result, record]
 end
 
 # The cookbook the candidate is shown must not list the case's own recipe.
@@ -299,15 +339,17 @@ def assert_own_recipe_hidden(kase, format)
   raise "the cookbook shown for #{kase[:id]} lists its own recipe #{shown.inspect}" if shown.any?
 end
 
-def run_case(kase, rep, opts)
+# The Format phase: one call and every programmatic grade, as a row that is
+# persisted before any judging. [row, page, result].
+def grade_case(kase, rep, opts, state)
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + opts[:timeout]
-  pages    = File.join(FLOW_DIR, '_fixtures', 'pages')
-  fixture  = JSON.parse(File.read(File.join(pages, "#{kase[:id]}.json")))
-  page     = Import::Page.new(File.read(File.join(pages, "#{kase[:id]}.html")), url: kase[:url])
-  cookbook = ImportEval::Cookbook.build_for(kase)
-
-  format, result, call = format_case(kase, rep, page, cookbook, opts, deadline)
+  fixture  = JSON.parse(File.read(File.join(PAGES, "#{kase[:id]}.json")))
+  page     = page_for(kase)
+  format   = format_for(kase, page, opts)
   assert_own_recipe_hidden(kase, format)
+
+  result, call = format_case(kase, rep, format, opts, deadline, state)
+  state[:phase] = 'grade'
   raw      = format.reply.output
   expected = kase[:kind] != 'none'
   found    = !!result.recipe_found
@@ -320,10 +362,10 @@ def run_case(kase, rep, opts)
     explain['usable_import'] = usable == 1 ? 'Import::Format would save it' : (result.problem || 'no recipe returned')
   end
 
-  valid = total = nil
+  valid = total = unmatched = nil
   if found
-    raw_problems = Import::Format.shape_problems(raw['instructions']) + checks.markup_problems(raw['instructions'])
-    problems     = Import::Format.shape_problems(result.instructions)
+    raw_problems = Import::Markup.shape_problems(raw['instructions']) + checks.markup_problems(raw['instructions'])
+    problems     = Import::Markup.shape_problems(result.instructions)
     grade['shape_raw'] = raw_problems.empty? ? 1 : 0
     grade['shape']     = problems.empty? ? 1 : 0
     explain['shape_raw'] = raw_problems.join('; ').presence || 'house shape, house tags only'
@@ -337,29 +379,20 @@ def run_case(kase, rep, opts)
       grade['section'] = section
       explain['section'] = "expected #{kase[:section]}, got #{result.section&.name || 'none'}"
     end
-    recall, notes = checks.quantity_recall(lines, result.instructions) if lines.any?
+    recall, notes, unmatched = checks.quantity_recall(lines, result.instructions) if lines.any?
     if recall
       grade['quantity_recall'] = recall
       explain['quantity_recall'] = notes.empty? ? 'every source amount is on a line for the same ingredient' : notes.join('; ')
     end
   elsif expected
+    grade['shape'] = grade['shape_raw'] = 0
+    explain['shape'] = explain['shape_raw'] = 'no recipe returned for a page that has one'
     grade['section'] = 0 if kase[:section]
     grade['quantity_recall'] = 0 if lines.any? { checks.slots(it).any? }
   end
 
-  judged = judge_error = judge_prompt = judge_attempts = nil
-  if opts[:judge] && found
-    begin
-      judged, judge_prompt, judge_attempts = judge_case(kase, page, result, deadline)
-      grade.merge!(ImportEval::Judge.scores(judged[:items]))
-      explain.merge!(ImportEval::Judge.explanations(judged[:items]))
-      File.write File.join(OUT_DIR, 'judge', "#{kase[:id]}_rep#{rep}.json"),
-                 JSON.pretty_generate(identity: ImportEval::Judge.identity, prompt: judge_prompt, verdicts: judged[:items], model: judged[:model], usage: judged[:usage])
-    rescue ImportEval::CaseError => e
-      judge_error = e
-      append ERRORS, { prompt_id: kase[:id], rep:, failure_class: e.failure_class, phase: 'judge', error: e.message, attempts: e.attempts, at: Time.now.iso8601 }
-    end
-  elsif opts[:judge] && expected
+  judging = opts[:judge] && found
+  if opts[:judge] && !found && expected
     ImportEval::Judge::RUBRIC.each_key do |item|
       grade[item] = 0
       explain[item] = 'FAIL: no recipe was returned for a page that has one'
@@ -375,87 +408,119 @@ def run_case(kase, rep, opts)
   File.write File.join(OUT_DIR, 'traces', "#{kase[:id]}_rep#{rep}.json"), JSON.pretty_generate(trace)
 
   usage = call['usage'] || { 'input_tokens' => 0, 'output_tokens' => 0, 'cache_read_input_tokens' => 0, 'cache_creation_input_tokens' => 0 }
-  {
-    prompt_id: kase[:id], rep:,
+  row = {
+    prompt_id: kase[:id], rep:, digest: DIGEST, request_sha: REQUESTS[kase[:id]],
     prompt: [kase[:url], ("Target: #{kase[:target]}" if kase[:target]), ("Expected section: #{kase[:section]}" if kase[:section]), kase[:notes]].compact.join("\n"),
-    tags: kase[:tags], status: judge_error ? 'judge_failed' : 'ok', stop_reason: call['stop_reason'], grade:, explanation: explain,
+    tags: kase[:tags], status: judging ? 'judge_pending' : 'ok', stop_reason: call['stop_reason'], grade:, explanation: explain,
     model: call['model'], usage:, in_tokens: usage.values_at('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens').sum,
-    out_tokens: usage['output_tokens'], latency_s: call['latency_s'], chip_count: total,
-    judge_model: judged&.dig(:model), judge_usage: judged&.dig(:usage), judge_latency_s: judged&.dig(:latency_s),
+    out_tokens: usage['output_tokens'], latency_s: call['latency_s'], chip_count: total, unmatched_amount_lines: unmatched,
     meta: {
-      identity: IDENTITY, system_sha: call['system_sha'], prompt_sha: call['prompt_sha'], schema_sha: call['schema_sha'],
-      backend: call['backend'], input: opts[:input], effort: opts[:effort], attempts: call['attempts'], judge_attempts:, cached_output: call['cached'] == true,
-      judge_error: judge_error&.message, judge_failure_class: judge_error&.failure_class,
+      backend: call['backend'], input: opts[:input], effort: opts[:effort], attempts: call['attempts'], cached_output: call['cached'] == true,
       recipe_found: found, problem: (result.problem unless found), import_problem: (result.problem if found), name: result.name,
       section: result.section&.name, expected_section: kase[:section], changes: result.changes, chips: [valid, total].compact.presence,
       block: !page.recipe_data.nil?, data_fallback: opts[:input] == 'data' && page.recipe_data.nil?, prompt_chars: request['prompt'].to_s.length,
-      duration_ms: call['duration_ms'], duration_api_ms: call['duration_api_ms'], cli_cost_usd: call['cost_usd'], judge_cost_usd: judged&.dig(:cost_usd)
+      duration_ms: call['duration_ms'], duration_api_ms: call['duration_api_ms'], cli_cost_usd: call['cost_usd']
     }
   }
+  [row, page, result]
 ensure
   Thread.current[:eval_reply] = nil
 end
 
-def run_job(kase, rep, opts)
-  result = nil
-  runner = Thread.new { Rails.application.executor.wrap { result = run_case(kase, rep, opts) } }
-  runner.report_on_exception = false
+# The judge phase, on a persisted row: the row again with the judge's
+# grades, or marked judge_failed with its programmatic grades kept.
+def judge_row(kase, rep, row, page, result)
+  prompt = ImportEval::Judge.prompt(kase, page_text: page.text(:page), block: page.recipe_data,
+                                    name: result.name, instructions: result.instructions, changes: result.changes)
+  attempts = 0
   begin
-    finished = runner.join(opts[:timeout])
-  rescue ImportEval::CaseError => e
-    append ERRORS, { prompt_id: kase[:id], rep:, failure_class: e.failure_class, phase: e.phase, error: e.message, attempts: e.attempts, model: e.model, usage: e.usage, at: Time.now.iso8601 }
-    puts "  x #{kase[:id]} rep#{rep}: #{e.failure_class} (#{e.phase}): #{e.message.truncate(160)}"
-    return e.failure_class
-  rescue => e
-    append ERRORS, { prompt_id: kase[:id], rep:, failure_class: 'harness_error', phase: 'harness', error: "#{e.class}: #{e.message}", backtrace: e.backtrace&.first(6), at: Time.now.iso8601 }
-    puts "  x #{kase[:id]} rep#{rep}: harness_error: #{e.class}: #{e.message.truncate(160)}"
+    attempts += 1
+    judged = ImportEval::Judge.grade(prompt)
+  rescue ImportEval::Judge::Error => e
+    if e.failure_class == 'transient' && attempts < 3
+      sleep backoff(attempts)
+      retry
+    end
+    record_error(kase, rep, failure_class: e.failure_class, phase: 'judge', error: e.message, attempts:)
+    return row.deep_merge(status: 'judge_failed', meta: { judge_error: e.message, judge_failure_class: e.failure_class, judge_attempts: attempts })
+  end
+  File.write File.join(OUT_DIR, 'judge', "#{kase[:id]}_rep#{rep}.json"),
+             JSON.pretty_generate(digest: DIGEST, identity: ImportEval::Judge.identity, prompt:, verdicts: judged[:items], model: judged[:model], usage: judged[:usage])
+  row.merge(status: 'ok', grade: row[:grade].merge(ImportEval::Judge.scores(judged[:items])),
+            explanation: row[:explanation].merge(ImportEval::Judge.explanations(judged[:items])),
+            judge_model: judged[:model], judge_usage: judged[:usage], judge_latency_s: judged[:latency_s],
+            meta: row[:meta].merge(judge_attempts: attempts, judge_cost_usd: judged[:cost_usd]))
+end
+
+# Runs a block on its own thread with a ceiling. [value, :ok] or [error, :raised] or [nil, :timeout].
+def bounded(seconds)
+  value = error = nil
+  thread = Thread.new do
+    Rails.application.executor.wrap { value = yield }
+  rescue Exception => e # rubocop:disable Lint/RescueException
+    error = e
+  end
+  return [nil, :timeout].tap { thread.kill } unless thread.join(seconds)
+  error ? [error, :raised] : [value, :ok]
+end
+
+# Each phase is bounded and classified on its own: a Format failure, a
+# harness defect (in setup, grading or judging) and a judge failure are
+# different outcomes, and a judge problem never costs the Format row.
+def run_job(kase, rep, opts)
+  state = { phase: 'setup' }
+  value, how = bounded(opts[:timeout]) { grade_case(kase, rep, opts, state) }
+  case how
+  when :timeout
+    phase = state[:phase] == 'format' ? 'format' : 'harness'
+    record_error(kase, rep, failure_class: phase == 'format' ? 'timeout' : 'harness_error', phase:, error: "no answer within #{opts[:timeout]}s, during #{state[:phase]}")
+    return phase == 'format' ? 'timeout' : 'harness_error'
+  when :raised
+    if value.is_a?(ImportEval::CaseError)
+      record_error(kase, rep, failure_class: value.failure_class, phase: value.phase, error: value.message, attempts: value.attempts, model: value.model, usage: value.usage)
+      return value.failure_class
+    end
+    record_error(kase, rep, failure_class: 'harness_error', phase: 'harness', error: "#{value.class}: #{value.message} (during #{state[:phase]})", backtrace: value.backtrace&.first(6))
     return 'harness_error'
   end
 
-  if finished.nil?
-    runner.kill
-    append ERRORS, { prompt_id: kase[:id], rep:, failure_class: 'timeout', phase: 'case', error: "case ceiling of #{opts[:timeout]}s", at: Time.now.iso8601 }
-    puts "  x #{kase[:id]} rep#{rep}: timeout"
-    return 'timeout'
+  row, page, result = value
+  append RESULTS, row
+  if row[:status] == 'judge_pending'
+    judged, how = bounded(ImportEval::Judge::TIMEOUT + 60) { judge_row(kase, rep, row, page, result) }
+    case how
+    when :timeout
+      record_error(kase, rep, failure_class: 'timeout', phase: 'judge', error: "no judge answer within #{ImportEval::Judge::TIMEOUT + 60}s")
+      row = row.deep_merge(status: 'judge_failed', meta: { judge_error: 'timeout', judge_failure_class: 'timeout' })
+    when :raised
+      record_error(kase, rep, failure_class: 'harness_error', phase: 'judge', error: "#{judged.class}: #{judged.message}", backtrace: judged.backtrace&.first(6))
+      return 'harness_error'
+    else
+      row = judged
+    end
+    append RESULTS, row
   end
 
-  append RESULTS, result
-  g = result[:grade]
+  g = row[:grade]
   puts format('  %s %-28s rep%d  detect=%d usable=%s shape=%s chips=%s section=%s qty=%s judge=%s  %ss/%ss%s', g['detection'] == 1 ? '+' : '-', kase[:id], rep,
               g['detection'], g['usable_import'] || '-', g['shape'] || '-', g['chips'] || '-', g['section'] || '-', g['quantity_recall'] || '-',
-              ImportEval::Judge::RUBRIC.keys.map { g[it] || '-' }.join, result[:latency_s], result[:judge_latency_s] || '-',
-              result[:status] == 'judge_failed' ? "  JUDGE FAILED: #{result.dig(:meta, :judge_error).to_s.truncate(100)}" : '')
-  result[:status] == 'judge_failed' ? result.dig(:meta, :judge_failure_class) : nil
+              ImportEval::Judge::RUBRIC.keys.map { g[it] || '-' }.join, row[:latency_s], row[:judge_latency_s] || '-',
+              row[:status] == 'judge_failed' ? "  JUDGE FAILED: #{row.dig(:meta, :judge_error).to_s.truncate(100)}" : '')
+  row[:status] == 'judge_failed' ? row.dig(:meta, :judge_failure_class) : nil
 end
 
 # --- jobs -----------------------------------------------------------------------------------------
-cases = ImportEval::CASES
-cases = cases.select { opts[:cases].include?(it[:id]) } if opts[:cases]
-abort "No such cases: #{(opts[:cases] - cases.map { it[:id] }).join(', ')}" if opts[:cases] && cases.size != opts[:cases].size
-if opts[:mode] == 'oracle'
-  skipped = cases.select { it[:kind] == 'unformatted' }
-  puts "oracle: no owner rewrite for #{skipped.map { it[:id] }.join(', ')}; skipped" if skipped.any? && !opts[:worker]
-  cases -= skipped
-end
 all_jobs = cases.product((0...opts[:reps]).to_a)
-
-# The planned grid only grows: every cell ever planned stays in it, so a
-# cell that failed or never ran is reported rather than dropped.
-grid = File.exist?(config_path) ? JSON.parse(File.read(config_path))['grid'].to_a : []
-grid = (grid + all_jobs.map { |kase, rep| [kase[:id], rep] }).uniq.sort
-unless opts[:worker]
-  File.write config_path, JSON.pretty_generate(identity: IDENTITY, grid:, gate_files: GATE_COUNT, updated_at: Time.now.iso8601)
-end
-
-latest = ImportEval::Stats.latest_rows(OUT_DIR)
-done   = latest.select { |_, row| row['status'] == 'ok' }.keys.to_set
-jobs   = all_jobs.reject { |kase, rep| done.include?([kase[:id], rep]) }
+latest   = ImportEval::Stats.latest_rows(OUT_DIR)
+done     = latest.select { |_, row| row['status'] == 'ok' }.keys.to_set
+jobs     = all_jobs.reject { |kase, rep| done.include?([kase[:id], rep]) }
 
 if opts[:worker]
   index, count = opts[:worker]
   failed = false
+  # Partitioned over the whole job list, which every worker computes the same.
   all_jobs.each_with_index do |(kase, rep), i|
-    next unless i % count == index && jobs.include?([kase, rep])
+    next unless i % count == index && !done.include?([kase[:id], rep])
     outcome = run_job(kase, rep, opts)
     if outcome == 'rate_limited'
       puts "  worker #{index}: the subscription's usage limit was reached; stopping."
@@ -466,9 +531,9 @@ if opts[:worker]
   exit(failed ? 4 : 0)
 end
 
-puts "#{LABEL}: #{jobs.size} runs (#{cases.size} cases x #{opts[:reps]} reps, #{done.size} already done); " \
-     "#{SYNTHETIC ? "synthetic #{opts[:mode]} output" : "#{opts[:model]} effort=#{opts[:effort]} via #{IDENTITY['backend']}"}, input=#{opts[:input]}, " \
-     "judge=#{opts[:judge] ? ImportEval::Judge::MODEL : 'off'}, harness #{HARNESS_SHA[0, 12]}, grader #{IDENTITY['grader'][0, 12]}"
+puts "#{LABEL}: #{jobs.size} runs (#{cases.size} cases x #{opts[:reps]} reps, #{all_jobs.size - jobs.size} already done); " \
+     "#{SYNTHETIC ? "synthetic #{opts[:mode]} output" : "#{opts[:model]} effort=#{opts[:effort]} via #{backend}"}, input=#{opts[:input]}, " \
+     "judge=#{opts[:judge] ? ImportEval::Judge::MODEL : 'off'}, run #{DIGEST[0, 12]}, harness #{HARNESS_SHA[0, 12]}, grader #{IDENTITY['grader'][0, 12]}"
 started = Time.now
 workers = [opts[:concurrency], jobs.size].min
 worker_failures = []
@@ -488,4 +553,7 @@ end
 puts "#{LABEL}: #{(Time.now - started).round}s wall-clock for #{jobs.size} runs", ''
 worker_failures.each { puts "WARNING: #{it}" }
 summarize(opts)
-exit 1 if worker_failures.any?
+
+completeness = ImportEval::Stats.completeness(OUT_DIR)
+puts '', "Completeness: #{completeness[:line]}"
+exit completeness[:status]

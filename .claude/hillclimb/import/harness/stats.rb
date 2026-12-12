@@ -1,25 +1,38 @@
-# The run summary, over the planned case × rep grid in run.json: every cell
-# is completed, recovered (completed after a failed attempt), failed (Format
-# never answered; scored as a fail on every metric that applies to its case)
-# or never started. Reps are averaged within a case, intervals come from
-# resampling cases, and a comparison with another variant is made only when
-# both were graded the same way over the same grid.
+require 'cgi'
+require 'digest'
+
+# The run summary, over the planned case × rep grid in a variant's manifest
+# (run.json). Every output, row and error in the directory must carry the
+# manifest's digest and its case's request hash, or nothing is summarised.
+# A cell is completed, judging outstanding (its programmatic grades kept),
+# Format failed (scored as a fail), a harness error (not scored) or never
+# started. Reps are averaged within a case, intervals come from resampling
+# cases, and a comparison with another variant pairs cells (case, rep)
+# between runs graded the same way over the same grid.
 module ImportEval
   module Stats
-    JUDGED    = %w[quantity_fidelity method_fidelity mise quantities_in_steps timing voice changes_reported].freeze
-    METRICS   = %w[quantity_fidelity method_fidelity detection usable_import shape shape_raw chips section quantity_recall
-                   mise quantities_in_steps timing voice changes_reported].freeze
-    GRADING   = %w[grader judge harness].freeze
-    MIN_PAIRS = 10
-    RESAMPLES = 2_000
+    JUDGED     = %w[quantity_fidelity method_fidelity mise quantities_in_steps timing voice changes_reported].freeze
+    NA_ALLOWED = %w[mise quantities_in_steps timing].freeze
+    METRICS    = %w[quantity_fidelity method_fidelity detection usable_import shape shape_raw chips section quantity_recall
+                    mise quantities_in_steps timing voice changes_reported].freeze
+    GRADING    = %w[grader judge harness].freeze
+    MIN_PAIRS  = 10
+    RESAMPLES  = 2_000
+    STATES     = ['completed', 'judge outstanding', 'Format failed', 'harness error', 'never started'].freeze
+    FAILED_RULE = 'A cell whose Format call failed scores 0 on detection, and on a page with a recipe also on usable import, shape, raw shape, ' \
+                  'section and quantity recall where the case has them, and on every judge item except mise, quantities in steps and timing, ' \
+                  'which score 0 only when some judged cell of that case (in either arm, when comparing) found them applicable. ' \
+                  'Chips are scored only when a recipe was returned.'.freeze
 
     module_function
 
-    def read_jsonl(path) = File.exist?(path) ? File.readlines(path).map { JSON.parse(it) } : []
+    def digest(identity) = Digest::SHA256.hexdigest(JSON.generate(identity.to_h.sort.to_h))
+
+    def read_jsonl(path) = File.exist?(path) ? File.readlines(path).reject(&:blank?).map { JSON.parse(it) } : []
 
     def run_config(dir)
       path = File.join(dir, 'run.json')
-      File.exist?(path) ? JSON.parse(File.read(path)) : {}
+      File.exist?(path) ? JSON.parse(File.read(path)) : nil
     end
 
     # { [case, rep] => the cell's last row }
@@ -27,19 +40,38 @@ module ImportEval
       read_jsonl(File.join(dir, 'results.jsonl')).to_h { [[it['prompt_id'], it['rep']], it] }
     end
 
-    # A cell Format never answered scores what a declined recipe scores: 0
-    # on every metric its case has.
-    def failed_row(id, rep, judged)
-      kase  = ImportEval.find(id)
-      lines = fixture_lines(id)
-      grade = { 'detection' => 0 }
-      if kase[:kind] != 'none'
-        grade['usable_import'] = 0
-        grade['section'] = 0 if kase[:section]
-        grade['quantity_recall'] = 0 if lines.any? { Checks.slots(it).any? }
-        JUDGED.each { grade[it] = 0 } if judged
+    # Everything in the directory that wasn't made under its manifest: a
+    # populated directory without one, or any output, row, error or judge
+    # record with another digest or request, or a row outside the grid.
+    def artifact_problems(dir, manifest = run_config(dir))
+      rows    = read_jsonl(File.join(dir, 'results.jsonl'))
+      errors  = read_jsonl(File.join(dir, 'errors.jsonl'))
+      outputs = Dir[File.join(dir, 'outputs', '*.json')]
+      judged  = Dir[File.join(dir, 'judge', '*.json')]
+      unless manifest
+        return [] if rows.empty? && errors.empty? && outputs.empty? && judged.empty?
+        return ["#{File.basename(dir)} holds results but no run.json"]
       end
-      { 'prompt_id' => id, 'rep' => rep, 'status' => 'failed', 'grade' => grade, 'meta' => {} }
+
+      grid = manifest['grid'].to_a.to_set
+      want = ->(record) { record['digest'] == manifest['digest'] && record['request_sha'] == manifest.dig('requests', record['prompt_id']) }
+      problems = rows.reject(&want).map { "row #{it['prompt_id']} rep#{it['rep']} is from another run" }
+      problems += rows.reject { grid.include?([it['prompt_id'], it['rep']]) }.map { "row #{it['prompt_id']} rep#{it['rep']} is outside the grid" }
+      problems += errors.reject(&want).map { "error #{it['prompt_id']} rep#{it['rep']} is from another run" }
+      outputs.each do |path|
+        id = File.basename(path, '.json').sub(/_rep\d+\z/, '')
+        record = JSON.parse(File.read(path))
+        problems << "output #{File.basename(path)} is from another run" unless want.(record.merge('prompt_id' => id))
+      end
+      judged.each { |path| problems << "judge record #{File.basename(path)} is from another run" unless JSON.parse(File.read(path))['digest'] == manifest['digest'] }
+      problems.uniq
+    end
+
+    # { case => mise/quantities_in_steps/timing items some judged cell of it found applicable }
+    def applicable_items(*row_sets)
+      row_sets.flatten.select { it['status'] == 'ok' }.group_by { it['prompt_id'] }.transform_values do |rows|
+        NA_ALLOWED.select { |item| rows.any? { !it['grade'][item].nil? } }.to_set
+      end
     end
 
     def fixture_lines(id)
@@ -47,31 +79,64 @@ module ImportEval
       File.exist?(path) ? JSON.parse(File.read(path))['source_ingredients'] : []
     end
 
-    # { grid:, rows: (scored), cells: { status => [[case, rep]] }, errors: }
-    def cells(dir)
-      config = run_config(dir)
+    def failed_row(id, rep, judged, applicable)
+      kase  = ImportEval.find(id)
+      grade = { 'detection' => 0 }
+      if kase[:kind] != 'none'
+        grade.merge!('usable_import' => 0, 'shape' => 0, 'shape_raw' => 0)
+        grade['section'] = 0 if kase[:section]
+        grade['quantity_recall'] = 0 if fixture_lines(id).any? { Checks.slots(it).any? }
+        (JUDGED - NA_ALLOWED).each { grade[it] = 0 } if judged
+        NA_ALLOWED.each { grade[it] = 0 if judged && applicable[id]&.include?(it) }
+      end
+      { 'prompt_id' => id, 'rep' => rep, 'status' => 'failed', 'grade' => grade, 'meta' => {} }
+    end
+
+    # { config:, grid:, rows: (scored), raw: (latest rows), cells: { state => [[case, rep]] }, recovered:, errors: }
+    def cells(dir, applicable: nil)
+      config = run_config(dir) || {}
       latest = latest_rows(dir)
       errors = read_jsonl(File.join(dir, 'errors.jsonl'))
       erred  = errors.group_by { [it['prompt_id'], it['rep']] }
       grid   = config['grid'].to_a.map { |id, rep| [id, rep] }
-      grid   = latest.keys.sort if grid.empty?
       judged = !config.dig('identity', 'judge').nil?
-      status = Hash.new { |h, k| h[k] = [] }
+      applicable ||= applicable_items(latest.values)
+      status = STATES.to_h { [it, []] }
+      recovered = []
       rows = grid.filter_map do |cell|
-        row = latest[cell]
+        row  = latest[cell]
+        errs = erred[cell].to_a
         if row
-          status[row['status'] == 'judge_failed' ? 'judge failed (programmatic scores kept)' : 'completed'] << cell
-          status['recovered after a failed attempt'] << cell if erred[cell]&.any? { it['phase'] != 'judge' }
+          status[row['status'] == 'ok' ? 'completed' : 'judge outstanding'] << cell
+          recovered << cell if errs.any? { it['phase'] == 'format' }
           row
-        elsif erred[cell]
-          status['failed (scored as a fail)'] << cell
-          failed_row(*cell, judged)
-        else
+        elsif errs.empty?
           status['never started'] << cell
+          nil
+        elsif errs.last['phase'] == 'format'
+          status['Format failed'] << cell
+          failed_row(*cell, judged, applicable)
+        else
+          status['harness error'] << cell
           nil
         end
       end
-      { config:, grid:, rows:, cells: status, errors: }
+      { config:, grid:, rows:, raw: latest.values, cells: status, recovered:, errors: }
+    end
+
+    # Exit status and a line for the end of a run: 0 complete, 3 finished
+    # with Format failures, 4 not finished.
+    def completeness(dir)
+      data  = cells(dir)
+      c     = data[:cells]
+      open  = c['harness error'].size + c['judge outstanding'].size + c['never started'].size
+      code  = if open.positive? then 4
+              elsif c['Format failed'].any? then 3
+              else 0
+              end
+      line = "#{c['completed'].size} of #{data[:grid].size} cells completed; Format failed #{c['Format failed'].size}, harness errors #{c['harness error'].size}, " \
+             "judging outstanding #{c['judge outstanding'].size}, never started #{c['never started'].size} (exit #{code})"
+      { status: code, line: }
     end
 
     # { case => { metric => mean over that case's scored reps } }
@@ -128,7 +193,44 @@ module ImportEval
       kase[:section] && recipe && !recipe['parent_id'].nil?
     end
 
-    def summarize(dir, label:, against: nil)
+    def normalise(text) = CGI.unescapeHTML(text.to_s).gsub(/[[:space:]]+/, ' ').strip
+
+    # [not found, checked, examples]: pass/fail citations with a fragment
+    # (split at ellipses) that is in neither the page nor the candidate.
+    def citations(dir)
+      missing = []
+      checked = 0
+      Dir[File.join(dir, 'judge', '*.json')].sort.each do |path|
+        record  = JSON.parse(File.read(path))
+        payload = JSON.parse(record['prompt'])
+        html    = payload.dig('candidate', 'instructions').to_s
+        haystack = [payload['page_text'], payload['recipe_block'].to_json, payload.dig('candidate', 'name'), html,
+                    Nokogiri::HTML5.fragment(html).text, Array(payload.dig('candidate', 'changes')).join("\n")].map { normalise(it) }.join("\n")
+        record['verdicts'].each do |item, verdict|
+          next if verdict['verdict'] == 'na'
+          checked += 1
+          fragments = normalise(verdict['cited']).split(/…|\.\.\./).map { it.strip.delete_prefix('"').delete_suffix('"').strip }.reject(&:empty?)
+          next if fragments.all? { haystack.include?(it) }
+          missing << "#{File.basename(path, '.json')} #{item}: #{verdict['cited'].to_s.truncate(90)}"
+        end
+      end
+      [missing.size, checked, missing]
+    end
+
+    def summarize(dir, label:, against: nil, cross_backend: false)
+      problems = artifact_problems(dir)
+      text = if run_config(dir).nil? && problems.empty?
+               "# #{label}\n\nNothing has run here."
+             elsif problems.any?
+               "# #{label}\n\nRefused: #{problems.size} artifacts don't match the manifest (#{problems.first(5).join('; ')})."
+             else
+               summary(dir, label, against, cross_backend)
+             end
+      File.write(File.join(dir, 'summary.md'), "#{text}\n") if File.directory?(dir)
+      text
+    end
+
+    def summary(dir, label, against, cross_backend)
       data  = cells(dir)
       rows  = data[:rows]
       means = case_means(rows)
@@ -136,18 +238,24 @@ module ImportEval
       ident = data[:config]['identity'] || {}
       out   = ["# #{label}", '']
       out << "#{means.size} cases, #{data[:grid].size} planned cells, #{rows.size} scored; models #{rows.filter_map { it['model'] }.uniq.join(', ')}; " \
-             "input #{ident['input']}, effort #{ident['effort']}, backend #{ident['backend']}, judge #{ident['judge'] ? ident['judge_model'] : 'off'}"
-      out << "Identity: grader #{ident['grader'].to_s[0, 12]}, judge #{ident['judge'].to_s[0, 12]}, harness #{ident['harness'].to_s[0, 12]}, " \
-             "system #{ident['format_system'].to_s[0, 12]}, prompt #{ident['format_prompt'].to_s[0, 12]}, schema #{ident['format_schema'].to_s[0, 12]}"
+             "input #{ident['input']}, effort #{ident['effort']}, backend #{ident['backend']} (fallbacks #{ident['fallbacks']}), judge #{ident['judge'] ? ident['judge_model'] : 'off'}"
+      out << "Run #{data[:config]['digest'].to_s[0, 12]}: grader #{ident['grader'].to_s[0, 12]}, judge #{ident['judge'].to_s[0, 12]}, harness #{ident['harness'].to_s[0, 12]}, " \
+             "requests #{data[:config]['requests_digest'].to_s[0, 12]} over #{data[:config]['requests'].to_h.size} cases"
       out << 'Cells:'
-      ['completed', 'judge failed (programmatic scores kept)', 'recovered after a failed attempt', 'failed (scored as a fail)', 'never started'].each do |state|
+      STATES.each do |state|
         list = data[:cells][state]
         out << "- #{state}: #{list.size}#{" (#{list.map { |id, rep| "#{id} rep#{rep}" }.join(', ')})" if list.any? && state != 'completed'}"
       end
+      out << "- recovered after a failed Format attempt: #{data[:recovered].size}#{" (#{data[:recovered].map { |id, rep| "#{id} rep#{rep}" }.join(', ')})" if data[:recovered].any?}"
       attempted = data[:grid].size - data[:cells]['never started'].size
-      answered  = rows.count { it['status'] != 'failed' }
+      answered  = data[:cells]['completed'].size + data[:cells]['judge outstanding'].size
       out << "Serving reliability: Format answered #{answered} of #{attempted} attempted cells (#{pct(attempted.zero? ? nil : answered.fdiv(attempted))}); " \
-             "failed attempts in errors.jsonl: #{data[:errors].size}#{" (#{data[:errors].map { it['failure_class'] }.tally.map { |k, v| "#{k} #{v}" }.join(', ')})" if data[:errors].any?}"
+             "failed attempts in errors.jsonl: #{data[:errors].size}#{" (#{data[:errors].map { "#{it['phase']} #{it['failure_class']}" }.tally.map { |k, v| "#{k} #{v}" }.join(', ')})" if data[:errors].any?}"
+      out << FAILED_RULE if data[:cells]['Format failed'].any?
+      if data[:cells]['judge outstanding'].any?
+        out << "Judge metrics cover only the #{data[:cells]['completed'].size + data[:cells]['Format failed'].size} cells judged or failed; " \
+               "#{data[:cells]['judge outstanding'].size} await the judge."
+      end
       blocks = rows.select { it.dig('meta', 'block') }.map { it['prompt_id'] }.uniq
       recipe_ids = means.keys.reject { kinds[it] == 'none' }
       out << "Recipe block coverage: #{blocks.size}/#{means.size} cases (#{(blocks & recipe_ids).size}/#{recipe_ids.size} recipe cases)" \
@@ -164,7 +272,12 @@ module ImportEval
       rates = na_rates(rows)
       out << "Not applicable or not graded, share of scored cells: #{METRICS.map { "#{it} #{pct(rates[it])}" }.join(', ')}"
       chip_counts = rows.filter_map { it['chip_count'] }
-      out << "Chips per recipe: mean #{num(mean_of(chip_counts))} over #{chip_counts.size} recipes"
+      out << "Chips per recipe returned: mean #{num(mean_of(chip_counts))} over #{chip_counts.size} recipes (chips is scored only when a recipe has any)"
+      unmatched = rows.filter_map { it['unmatched_amount_lines'] }
+      out << "Output ingredient lines with an amount for no source amount (beside quantity recall, not in it): #{unmatched.sum} over #{unmatched.size} recipes"
+      missing, checked, examples = citations(dir)
+      out << "Judge citations not found in the page or the candidate (whitespace and ellipses normalised): #{missing} of #{checked}"
+      examples.first(5).each { out << "- #{it}" }
       out << ''
 
       recipe = means.select { |id, _| kinds[id] != 'none' }.filter_map { |_, m| m['detection'] }
@@ -197,7 +310,7 @@ module ImportEval
       out.concat(failures.presence || ['- none'])
       out << ''
 
-      out.concat(comparison(data, means, rates, against)) if against
+      out.concat(comparison(dir, data, against, cross_backend)) if against
 
       ok = rows.reject { it['status'] == 'failed' }
       fresh = ok.reject { it.dig('meta', 'cached_output') }
@@ -214,46 +327,62 @@ module ImportEval
       cost  = ok.filter_map { it.dig('meta', 'cli_cost_usd') }
       jcost = judged.filter_map { it.dig('meta', 'judge_cost_usd') }
       out << "- API-equivalent cost the CLI reports (the subscription is billed instead): Format $#{cost.sum.round(2)}, judge $#{jcost.sum.round(2)}" if cost.any? || jcost.any?
-
-      text = out.join("\n")
-      File.write(File.join(dir, 'summary.md'), "#{text}\n")
-      text
+      out.join("\n")
     end
 
-    # Paired per-case deltas, only between runs graded the same way over the
-    # same grid; a noise claim needs MIN_PAIRS cases.
-    def comparison(data, means, rates, against)
+    # Per-case deltas from paired cells: for each case, the mean difference
+    # over the reps both arms scored, so neither arm is averaged over reps the
+    # other lacks. Judge metrics are refused while either arm has judging
+    # outstanding; under MIN_PAIRS cases no delta or interval is shown.
+    def comparison(dir, data, against, cross_backend)
       out = ["Comparison with #{against[:label]}:"]
       return out + ['- none: that directory does not exist', ''] unless File.directory?(against[:dir])
+      return out + ["- refused: #{against[:label]}'s artifacts don't match its manifest", ''] if artifact_problems(against[:dir]).any? || run_config(against[:dir]).nil?
 
-      theirs = cells(against[:dir])
-      mine_id, their_id = data[:config]['identity'] || {}, theirs[:config]['identity'] || {}
+      mine_raw   = cells(dir)
+      theirs_raw = cells(against[:dir])
+      mine_id, their_id = data[:config]['identity'] || {}, theirs_raw[:config]['identity'] || {}
       differs = GRADING.reject { mine_id[it] == their_id[it] }
-      return out + ["- refused: graded differently (#{differs.join(', ')} differ)", ''] if differs.any?
-      if data[:grid].sort != theirs[:grid].sort
-        only_mine  = (data[:grid] - theirs[:grid]).map(&:first).uniq
-        only_their = (theirs[:grid] - data[:grid]).map(&:first).uniq
+      differs << 'backend' if mine_id['backend'] != their_id['backend'] && !cross_backend
+      return out + ["- refused: graded or served differently (#{differs.join(', ')} differ#{'; --cross-backend allows a backend difference' if differs.include?('backend')})", ''] if differs.any?
+      if mine_raw[:grid].sort != theirs_raw[:grid].sort
+        only_mine  = (mine_raw[:grid] - theirs_raw[:grid]).map(&:first).uniq
+        only_their = (theirs_raw[:grid] - mine_raw[:grid]).map(&:first).uniq
         return out + ["- refused: the grids differ (only here: #{only_mine.join(', ').presence || 'none'}; only there: #{only_their.join(', ').presence || 'none'})", '']
       end
-      unstarted = data[:cells]['never started'] + theirs[:cells]['never started']
-      return out + ["- refused: #{unstarted.size} cells never started (#{unstarted.map { |id, rep| "#{id} rep#{rep}" }.uniq.join(', ')})", ''] if unstarted.any?
+      blocked = %w[harness\ error never\ started].flat_map { mine_raw[:cells][it] + theirs_raw[:cells][it] }.uniq
+      return out + ["- refused: #{blocked.size} cells have no result (#{blocked.map { |id, rep| "#{id} rep#{rep}" }.join(', ')})", ''] if blocked.any?
 
-      their_means = case_means(theirs[:rows])
-      their_rates = na_rates(theirs[:rows])
-      out << "| metric | delta (this - that) | 95% CI | pairs | clears noise | n/a here | n/a there |"
-      out << '|---|---|---|---|---|---|---|'
+      applicable = applicable_items(mine_raw[:raw], theirs_raw[:raw])
+      mine   = cells(dir, applicable:)
+      theirs = cells(against[:dir], applicable:)
+      pending = mine[:cells]['judge outstanding'].size + theirs[:cells]['judge outstanding'].size
+      by_cell = ->(rows) { rows.to_h { [[it['prompt_id'], it['rep']], it['grade']] } }
+      a = by_cell.(mine[:rows])
+      b = by_cell.(theirs[:rows])
+      rates_a = na_rates(mine[:rows])
+      rates_b = na_rates(theirs[:rows])
+      out << "| metric | delta (this - that) | 95% CI | case pairs | paired cells | clears noise | n/a here | n/a there |"
+      out << '|---|---|---|---|---|---|---|---|'
       METRICS.each do |metric|
-        ids = means.keys.select { means[it][metric] && their_means.dig(it, metric) }
-        deltas = ids.map { means[it][metric] - their_means[it][metric] }
+        if JUDGED.include?(metric) && pending.positive?
+          out << "| #{metric} | - | - | - | - | refused: #{pending} cells await the judge | #{pct(rates_a[metric])} | #{pct(rates_b[metric])} |"
+          next
+        end
+        paired = a.keys.select { a[it][metric] && b[it]&.dig(metric) }
+        deltas = paired.group_by(&:first).values.map { |reps| reps.sum { a[it][metric] - b[it][metric] }.fdiv(reps.size) }
+        if deltas.size < MIN_PAIRS
+          out << "| #{metric} | - | - | #{deltas.size} | #{paired.size} | too few pairs (< #{MIN_PAIRS}) | #{pct(rates_a[metric])} | #{pct(rates_b[metric])} |"
+          next
+        end
         mean, low, high = interval(deltas)
-        claim = if deltas.size < MIN_PAIRS then "too few pairs (< #{MIN_PAIRS})"
-                elsif low.nil? then 'no'
-                else (low.positive? || high.negative?) ? 'yes' : 'no'
-                end
-        out << "| #{metric} | #{num(mean)} | #{low ? "#{num(low)} to #{num(high)}" : '-'} | #{deltas.size} | #{claim} | #{pct(rates[metric])} | #{pct(their_rates[metric])} |"
+        claim = low.nil? ? 'no' : ((low.positive? || high.negative?) ? 'yes' : 'no')
+        out << "| #{metric} | #{num(mean)} | #{low ? "#{num(low)} to #{num(high)}" : '-'} | #{deltas.size} | #{paired.size} | #{claim} | #{pct(rates_a[metric])} | #{pct(rates_b[metric])} |"
       end
-      unmatched = (means.keys - their_means.keys) | (their_means.keys - means.keys)
+      here, there = a.keys.map(&:first).uniq, b.keys.map(&:first).uniq
+      unmatched = (here - there) | (there - here)
       out << "Cases scored on one side only: #{unmatched.join(', ').presence || 'none'}"
+      out << FAILED_RULE if (mine[:cells]['Format failed'] + theirs[:cells]['Format failed']).any?
       out + ['']
     end
   end

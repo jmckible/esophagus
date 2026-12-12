@@ -21,8 +21,9 @@
     { "id": "in_tokens", "label": "In tokens" },
     { "id": "out_tokens", "label": "Out tokens" },
     { "id": "judge_latency_s", "label": "Judge s", "unit": "s" },
-    { "id": "chip_count", "label": "Chips" }
+    { "id": "chip_count", "label": "Chips" },
+    { "id": "unmatched_amount_lines", "label": "Unsourced amounts" }
   ],
   "harness_paths": ["harness/*.rb", "_fixtures/cookbook.json", "_fixtures/pages/*"],
-  "app_paths": ["app/models/timing_chip.rb", "app/models/import/page.rb", "app/models/claude/cli.rb"]
+  "app_paths": ["app/models/import/markup.rb", "app/models/timing_chip.rb", "app/models/import/page.rb", "app/models/claude.rb", "app/models/claude/cli.rb", "app/models/claude/api.rb"]
 }
