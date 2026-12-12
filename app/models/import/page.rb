@@ -1,13 +1,23 @@
 # One fetched or pasted page, read without the network: the body cleaned for
 # storage, the schema.org Recipe block, and the text the model reads.
+#
+# Everything is read from the cleaned document, and cleaning a cleaned
+# document changes nothing, so a stored body re-parsed on retry gives the
+# same answers as the page it came from.
 class Import::Page
 
-  BLOCK      = %w[address article aside blockquote dd details div dl dt figcaption figure footer form header hr main nav p pre section summary table tbody tfoot thead].freeze
+  ATTRIBUTES = { 'a' => %w[href], 'img' => %w[alt src], 'meta' => %w[content name property], 'ol' => %w[start], 'script' => %w[type] }.freeze
+  BLOCK      = %w[address article aside blockquote dd details div dl dt figcaption figure footer header hr main nav p pre section summary table tbody tfoot thead].freeze
   CONTAINERS = 'div, section, td'
-  DROPPED    = 'button, datalist, embed, iframe, input, noscript, object, output, select, style, svg, template, textarea'
+  DROPPED    = %w[applet area audio base canvas datalist embed frame frameset iframe input link map math noscript object optgroup option output param select style svg template textarea track video].to_set.freeze
   FIELDS     = %w[name description recipeYield prepTime cookTime totalTime recipeIngredient recipeInstructions].freeze
   HEADINGS   = %w[h1 h2 h3 h4 h5 h6].freeze
-  MARKER     = /\A\u0001*(?:-|\d+\.)\z/
+  IMAGE_META = %w[og:image].freeze
+  KEPT       = %w[
+    a abbr article aside b blockquote body br caption cite code dd del details dfn div dl dt em figcaption figure footer
+    h1 h2 h3 h4 h5 h6 head header hr html i img ins kbd li main mark meta nav ol p pre q s samp script section small span
+    strong sub summary sup table tbody td tfoot th thead time title tr u ul var wbr
+  ].to_set.freeze
   RECIPE     = %r{\A(?:https?://schema\.org/|schema:)?Recipe\z}
   SKIPPED    = %w[head script title].to_set.freeze
   STEP       = %w[@type itemListElement name text].freeze
@@ -71,12 +81,33 @@ class Import::Page
     end
   end
 
+  # Rebuilds the document from an allowlist: hidden and editable content
+  # goes first, then anything that isn't structure or text, then every
+  # attribute that doesn't carry meaning. Unknown elements give up their
+  # tags but keep their text.
+  def clean(doc)
+    doc.xpath('//comment() | //processing-instruction()').each(&:remove)
+    doc.xpath('//*').each do |node|
+      if hidden?(node) || DROPPED.include?(node.name) || (node.name == 'meta' && IMAGE_META.exclude?(node['property'] || node['name']))
+        node.remove
+      elsif node.name == 'script'
+        keep_recipes(node)
+      elsif KEPT.include?(node.name)
+        allowed = ATTRIBUTES.fetch(node.name, [])
+        node.attribute_nodes.each { it.remove unless allowed.include?(it.name) }
+      else
+        node.replace(node.children)
+      end
+    end
+    doc
+  end
+
   def data_text
     data  = recipe_data
-    facts = [("Yield: #{Array(data['recipeYield']).join(', ')}" if data['recipeYield'])]
+    facts = [("Yield: #{Array.wrap(data['recipeYield']).join(', ')}" if data['recipeYield'])]
     %w[prepTime cookTime totalTime].each { facts << "#{it.delete_suffix('Time').capitalize} time: #{data[it]}" if data[it] }
     lines = ["# #{data['name']}", data['description'], facts.compact.join("\n")]
-    lines << "## Ingredients\n#{Array(data['recipeIngredient']).map { "- #{it}" }.join("\n")}" if data['recipeIngredient']
+    lines << "## Ingredients\n#{Array.wrap(data['recipeIngredient']).map { "- #{it}" }.join("\n")}" if data['recipeIngredient']
     lines << "## Instructions\n#{step_lines(data['recipeInstructions']).join("\n")}" if data['recipeInstructions']
     lines.compact_blank.map { strip_tags(it) }.join("\n\n")
   end
@@ -87,11 +118,12 @@ class Import::Page
   end
 
   def document
-    @document ||= Nokogiri::HTML5(@body, max_tree_depth: -1).tap do |doc|
-      doc.css('script').each { it.remove unless it['type'].to_s.strip.casecmp?('application/ld+json') }
-      doc.css(DROPPED).each(&:remove)
-      doc.xpath('//comment()').each(&:remove)
-    end
+    @document ||= clean(parse { Nokogiri::HTML5(@body) })
+  end
+
+  def hidden?(node)
+    node.key?('hidden') || node['aria-hidden'].to_s.strip.casecmp?('true') ||
+      (node.key?('contenteditable') && !node['contenteditable'].to_s.strip.casecmp?('false'))
   end
 
   def image_from(image)
@@ -102,40 +134,49 @@ class Import::Page
     end
   end
 
+  # Keeps a JSON-LD block only for its Recipe nodes, written back alone.
+  def keep_recipes(script)
+    recipes = script_blocks(script).to_a.select { recipe?(it) }
+    return script.remove if recipes.empty?
+    script.attribute_nodes.each { it.remove unless it.name == 'type' }
+    script['type'] = 'application/ld+json'
+    script.content = JSON.generate(recipes.one? ? recipes.first : recipes, script_safe: true)
+  end
+
+  # Nokogiri's tree-depth and attribute limits raise ArgumentError; they are
+  # what keeps the recursive walk below inside the Ruby stack.
+  def parse
+    yield
+  rescue ArgumentError => e
+    raise Import::Error, "The page couldn't be read: #{e.message.downcase.delete_suffix('.')}."
+  end
+
   def pasted? = source == 'text'
+
+  def recipe?(node)
+    Array(node['@type']).any? { RECIPE.match?(it.to_s) }
+  end
 
   def recipe_node
     return @recipe_node if defined?(@recipe_node)
     @recipe_node = document.css('script[type]').flat_map { script_blocks(it).to_a }.find { recipe?(it) }
   end
 
-  def recipe?(node)
-    Array(node['@type']).any? { RECIPE.match?(it.to_s) }
-  end
-
   def render(node)
     out = +''
     walk(node, out, [])
-    # A paragraph inside a list item breaks the line after its marker: rejoin them.
-    lines = out.split("\n").map { it.strip.squeeze(' ') }.each_with_object([]) do |line, kept|
-      if kept.last&.match?(MARKER)
-        kept[-1] = "#{kept.last} #{line}" if line.present?
-      else
-        kept << line
-      end
-    end
-    lines.join("\n").tr("\u0001", ' ').gsub(/\n{3,}/, "\n\n").strip
+    out.split("\n").map { it.strip.squeeze(' ') }.join("\n").tr("\u0001", ' ').gsub(/\n{3,}/, "\n\n").strip
   end
 
   def script_blocks(script)
-    return unless script['type'].strip.casecmp?('application/ld+json')
+    return unless script['type'].to_s.strip.casecmp?('application/ld+json')
     blocks_in(JSON.parse(script.text))
   rescue JSON::ParserError
     nil
   end
 
   def step_lines(steps, depth = 0)
-    Array(steps).flat_map.with_index(1) do |step, index|
+    Array.wrap(steps).flat_map.with_index(1) do |step, index|
       indent = '  ' * depth
       case step
       when String then ["#{indent}#{index}. #{step}"]
@@ -160,6 +201,8 @@ class Import::Page
 
   def strip_tags(string)
     Nokogiri::HTML5.fragment(string.to_s).text
+  rescue ArgumentError
+    string.to_s.gsub(/<[^>]*>/, '')
   end
 
   def utf8(body)
@@ -170,10 +213,10 @@ class Import::Page
   end
 
   # Writes text with paragraph breaks, headings as #, and list items with
-  # their markers. Leading "\u0001"s are indentation that survives the strip.
+  # their markers. "\u0001" is indentation that survives the line strip.
   def walk(node, out, lists)
     node.children.each do |child|
-      next out << child.text.gsub(/[[:space:]]+/, ' ') if child.text?
+      next out << child.text.delete("\u0001").gsub(/[[:space:]]+/, ' ') if child.text?
       next unless child.element? && SKIPPED.exclude?(child.name)
       gap = lists.any? ? "\n" : "\n\n"
       case child.name
@@ -188,10 +231,7 @@ class Import::Page
         walk(child, out, lists + [{ ordered: child.name == 'ol', index: (child['start'] || 1).to_i - 1 }])
         out << "\n\n" if lists.empty?
       when 'li'
-        list   = lists.last || { ordered: false }
-        marker = list[:ordered] ? "#{list[:index] += 1}." : '-'
-        out << "\n#{"\u0001\u0001" * [lists.size - 1, 0].max}#{marker} "
-        walk(child, out, lists)
+        write_item(child, out, lists)
       when 'tr'
         out << "\n"
         walk(child, out, lists)
@@ -208,6 +248,19 @@ class Import::Page
         walk(child, out, lists)
       end
     end
+  end
+
+  # An item is written into its own buffer so its marker joins its own text,
+  # never the text after the list, and an item with no text is left out.
+  def write_item(item, out, lists)
+    text = +''
+    walk(item, text, lists)
+    text = text.sub(/\A[[:space:]]+/, '').gsub(/\n[[:space:]]*\n/, "\n")
+    return if text.strip.delete("\u0001").empty?
+    text = "\n#{text}" if text.start_with?("\u0001")
+    list   = lists.last || { ordered: false }
+    marker = list[:ordered] ? "#{list[:index] += 1}." : '-'
+    out << "\n#{"\u0001\u0001" * [lists.size - 1, 0].max}#{marker} #{text}"
   end
 
 end

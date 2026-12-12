@@ -53,6 +53,25 @@ class ClaudeTest < ActiveSupport::TestCase
     calls
   end
 
+  # A killed process lingers as a zombie until reaped, so give it a moment.
+  def gone?(pgid)
+    20.times.any? { Claude::Cli.group_alive?(pgid) ? sleep(0.1) && false : true }
+  end
+
+  def with_cli_timeout(seconds, grace: 0.5)
+    previous = { TIMEOUT: Claude::Cli::TIMEOUT, GRACE: Claude::Cli::GRACE }
+    { TIMEOUT: seconds, GRACE: grace }.each do |name, value|
+      Claude::Cli.send(:remove_const, name)
+      Claude::Cli.const_set(name, value)
+    end
+    yield
+  ensure
+    previous.each do |name, value|
+      Claude::Cli.send(:remove_const, name)
+      Claude::Cli.const_set(name, value)
+    end
+  end
+
   def with_env(name, value)
     previous = ENV.fetch(name, nil)
     ENV[name] = value
@@ -198,6 +217,41 @@ class ClaudeTest < ActiveSupport::TestCase
       assert status.success?
       assert_equal 'x' * 200_000, out
       assert_equal "#{File.realpath(Dir.tmpdir)}\nunset", err
+    end
+  end
+
+  test 'api input tokens include cache writes and reads' do
+    message = canned
+    usage = Anthropic::Internal::Type::Converter.coerce(Anthropic::Beta::BetaUsage, { input_tokens: 5, cache_creation_input_tokens: 300, cache_read_input_tokens: 40, output_tokens: 7 })
+    message.instance_variable_get(:@data)[:usage] = usage
+    api { message }
+    reply = Claude::Api.call(system: 's', prompt: 'p', schema: SCHEMA, model: 'm', effort: 'low')
+    assert_equal [345, 7], [reply.input_tokens, reply.output_tokens]
+  end
+
+  test 'cli deadline holds when a descendant keeps a pipe open after the child exits' do
+    with_cli_timeout(1) do
+      Dir.mktmpdir do |dir|
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        assert_raises(Claude::Error) { Claude::Cli.run(['sh', '-c', "echo $$ > #{dir}/pid; sleep 5 & echo started"], '') }
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 3
+        pgid = File.read("#{dir}/pid").to_i
+        assert gone?(pgid)
+      end
+    end
+  end
+
+  test 'cli kills a descendant that ignores TERM after the child has gone' do
+    with_cli_timeout(1) do
+      Dir.mktmpdir do |dir|
+        script = %(echo $$ > #{dir}/pid; (trap '' TERM; exec sleep 30) & wait)
+        assert_raises(Claude::Error) { Claude::Cli.run(['sh', '-c', script], '') }
+        pgid = File.read("#{dir}/pid").to_i
+        assert gone?(pgid)
+      ensure
+        pgid ||= File.read("#{dir}/pid").to_i if File.exist?("#{dir}/pid")
+        Process.kill('KILL', -pgid) if pgid && Claude::Cli.group_alive?(pgid)
+      end
     end
   end
 

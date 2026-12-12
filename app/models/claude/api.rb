@@ -36,7 +36,9 @@ module Claude::Api
   def self.reply_for(message)
     case message.stop_reason
     when :end_turn
-      Claude::Reply.new(output: output_of(message), model: message.model.to_s, input_tokens: message.usage.input_tokens, output_tokens: message.usage.output_tokens)
+      usage = message.usage
+      input = [usage.input_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens].sum(&:to_i)
+      Claude::Reply.new(output: output_of(message), model: message.model.to_s, input_tokens: input, output_tokens: usage.output_tokens.to_i)
     when :max_tokens
       raise Claude::Error, "Claude's reply ran past #{MAX_TOKENS} tokens."
     when :refusal

@@ -210,6 +210,80 @@ class Import::FetchTest < ActiveSupport::TestCase
     assert_equal 'The page took too long to load.', error.message
   end
 
+  test 'the deadline holds against a server that drips its headers' do
+    drip = lambda do |socket|
+      "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Slow: #{'s' * 40}\r\nContent-Length: 2\r\n".each_char do |char|
+        socket.write(char)
+        socket.flush
+        sleep 0.02
+      end
+      socket.write("\r\nok")
+    end
+    serve('/headers' => drip)
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    error = assert_raises(Import::Error) { SlowFetch.call(url('/headers')) }
+    assert_equal 'The page took too long to load.', error.message
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 1.0
+  end
+
+  test 'data after the end of a gzip stream is refused, and counts against the limit' do
+    trailing = ActiveSupport::Gzip.compress('small') + ('z' * 3_000)
+    serve('/trailing' => Server.respond('200 OK', trailing, 'Content-Encoding' => 'gzip', 'Content-Type' => 'text/html'))
+    assert_equal 'The page is larger than 2 KB.', assert_raises(Import::Error) { LocalFetch.call(url('/trailing'), limit: 2.kilobytes) }.message
+    assert_equal 'example.test sent data after the end of the compressed page.', assert_raises(Import::Error) { LocalFetch.call(url('/trailing')) }.message
+  end
+
+  test 'decompresses gzip and deflate itself' do
+    serve(
+      '/gzip' => Server.respond('200 OK', ActiveSupport::Gzip.compress('from gzip'), 'Content-Encoding' => 'gzip'),
+      '/deflate' => Server.respond('200 OK', Zlib::Deflate.deflate('from deflate'), 'Content-Encoding' => 'deflate'),
+      '/brotli' => Server.respond('200 OK', 'opaque', 'Content-Encoding' => 'br'),
+      '/cut' => Server.respond('200 OK', ActiveSupport::Gzip.compress('x' * 1_000).byteslice(0, 20), 'Content-Encoding' => 'gzip')
+    )
+    assert_equal 'from gzip', LocalFetch.call(url('/gzip')).first
+    assert_equal 'from deflate', LocalFetch.call(url('/deflate')).first
+    assert_match(/^Accept-Encoding: gzip, deflate\r$/, @server.requests.first)
+    assert_raises(Import::Error) { LocalFetch.call(url('/brotli')) }
+    assert_raises(Import::Error) { LocalFetch.call(url('/cut')) }
+  end
+
+  test 'a body shorter than its Content-Length is an error' do
+    serve('/short' => Server.respond('200 OK', 'only ten b', 'Content-Length' => 100))
+    error = assert_raises(Import::Error) { LocalFetch.call(url('/short')) }
+    assert_equal 'The page from example.test ended before it finished.', error.message
+  end
+
+  test 'a redirect or error body is not read' do
+    serve('/moved' => Server.respond('301 Moved Permanently', 'x' * 5_000, 'Location' => '/here'), '/here' => Server.respond('200 OK', 'here'))
+    assert_equal 'here', LocalFetch.call(url('/moved'), limit: 1_000).first
+  end
+
+  test 'charset labels: quoted, any case, pseudo-encodings and malformed headers' do
+    half = "<p>\xBD cup</p>".b
+    serve(
+      '/quoted' => Server.respond('200 OK', half, 'Content-Type' => 'text/html; charset="windows-1252"'),
+      '/upper' => Server.respond('200 OK', half, 'Content-Type' => 'TEXT/HTML; CHARSET=windows-1252'),
+      '/internal' => Server.respond('200 OK', 'plain é', 'Content-Type' => 'text/html; charset=internal'),
+      '/malformed' => Server.respond('200 OK', 'plain é', 'Content-Type' => 'text/html; foo'),
+      '/fallback' => Server.respond('200 OK', "<meta charset=\"windows-1252\"><p>\xBD cup</p>".b, 'Content-Type' => 'text/html; charset=utf-16')
+    )
+    assert_equal '<p>½ cup</p>', LocalFetch.call(url('/quoted')).first
+    assert_equal '<p>½ cup</p>', LocalFetch.call(url('/upper')).first
+    assert_equal 'text/html', LocalFetch.get(url('/upper')).content_type
+    assert_equal 'plain é', LocalFetch.call(url('/internal')).first
+    assert_equal 'plain é', LocalFetch.call(url('/malformed')).first
+    assert_includes LocalFetch.call(url('/fallback')).first, '½ cup'
+  end
+
+  test 'ports outside 1 to 65535 are refused, on redirects too' do
+    ['http://8.8.8.8:65537/', 'http://8.8.8.8:0/', 'http://8.8.8.8:99999999999999999999/'].each do |bad|
+      error = assert_raises(Import::Error, bad) { Import::Fetch.call(bad) }
+      assert_equal "That link's port number isn't valid.", error.message
+    end
+    serve('/a' => Server.respond('302 Found', '', 'Location' => 'http://example.test:70000/'))
+    assert_raises(Import::Error) { LocalFetch.call(url('/a')) }
+  end
+
   test 'a refused connection is an error fit to show' do
     port = TCPServer.new('127.0.0.1', 0).then { |server| server.addr[1].tap { server.close } }
     error = assert_raises(Import::Error) { LocalFetch.call("http://example.test:#{port}/") }

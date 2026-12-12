@@ -13,16 +13,44 @@ module Claude::Cli
     reply_for(out, err, status, model)
   end
 
-  def self.kill(thread)
-    Process.kill('TERM', -thread.pid)
-    Process.kill('KILL', -thread.pid) unless thread.join(GRACE)
+  # Closing a pipe that another thread is using raises in that thread, which
+  # read and write below expect.
+  def self.close(io)
+    io.close
+  rescue IOError
+  end
+
+  def self.group_alive?(pgid)
+    Process.kill(0, -pgid)
+    true
+  rescue Errno::ESRCH
+    false
+  rescue Errno::EPERM
+    true
+  end
+
+  # TERM to the whole group, then KILL to whatever is still in it after the
+  # grace period, whether or not the leader has already gone.
+  def self.kill(pgid)
+    Process.kill('TERM', -pgid)
+    deadline = now + self::GRACE
+    sleep 0.05 while group_alive?(pgid) && now < deadline
+    Process.kill('KILL', -pgid) if group_alive?(pgid)
   rescue Errno::ESRCH
   end
+
+  def self.now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
   def self.parse(out)
     JSON.parse(out)
   rescue JSON::ParserError
     nil
+  end
+
+  def self.read(io)
+    io.read
+  rescue IOError
+    ''
   end
 
   def self.reply_for(out, err, status, model)
@@ -41,30 +69,37 @@ module Claude::Cli
     )
   end
 
-  # [stdout, stderr, status]. The child leads its own process group, so the
-  # deadline takes down anything it started too.
+  # [stdout, stderr, status]. One deadline covers the child and the three
+  # pipes: a descendant that outlives the child can hold a pipe open after
+  # the child exits. The child leads its own process group, so a kill
+  # reaches everything it started.
   def self.run(command, stdin)
-    Open3.popen3({ 'ANTHROPIC_API_KEY' => nil }, *command, chdir: Dir.tmpdir, pgroup: true) do |input, output, error, thread|
-      readers = [output, error].map { |io| Thread.new { io.read } }
-      writer  = Thread.new do
-        input.write(stdin)
-      rescue Errno::EPIPE
-      ensure
-        input.close
-      end
-
-      unless thread.join(TIMEOUT)
-        kill(thread)
-        raise Claude::Error, "claude -p took longer than #{TIMEOUT.inspect}."
-      end
-      writer.join
-      [*readers.map(&:value), thread.value]
+    deadline = now + self::TIMEOUT
+    input, output, error, child = Open3.popen3({ 'ANTHROPIC_API_KEY' => nil }, *command, chdir: Dir.tmpdir, pgroup: true)
+    threads = [
+      Thread.new { write(input, stdin) },
+      *[output, error].map { |io| Thread.new { read(io) } }
+    ]
+    unless [child, *threads].all? { it.join([deadline - now, 0].max) }
+      kill(child.pid)
+      raise Claude::Error, "claude -p took longer than #{self::TIMEOUT.inspect}."
     end
+    [threads[1].value, threads[2].value, child.value]
+  ensure
+    [input, output, error].compact.each { close(it) }
+    threads&.each { it.join(1) }
   end
 
   # The model that wrote the most, from the per-model usage the CLI reports.
   def self.served_model(result)
     result['modelUsage']&.max_by { |_, usage| usage['outputTokens'].to_i }&.first
+  end
+
+  def self.write(io, data)
+    io.write(data)
+  rescue IOError, Errno::EPIPE
+  ensure
+    close(io)
   end
 
 end

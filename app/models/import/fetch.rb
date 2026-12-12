@@ -5,8 +5,11 @@
 class Import::Fetch
 
   ACCEPT     = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8'
+  ENCODINGS  = 'gzip, deflate'
   LANGUAGE   = 'en-US,en;q=0.9'
   LIMIT      = 5.megabytes
+  PSEUDO     = %w[external filesystem internal locale].freeze
+  REDIRECTED = [Net::HTTPMovedPermanently, Net::HTTPFound, Net::HTTPSeeOther, Net::HTTPTemporaryRedirect, Net::HTTPPermanentRedirect].freeze
   REDIRECTS  = 5
 
   # Not globally routable. An IPv6 address must also fall inside UNICAST,
@@ -19,7 +22,8 @@ class Import::Fetch
     2001::/23 2001:db8::/32 2002::/16 3fff::/20
   ].map { IPAddr.new(it) }.freeze
 
-  # body is the bytes as fetched; charset is the header's, if it named one.
+  # body is the bytes as fetched, decompressed; charset is the header's
+  # label, if it gave one.
   Response = Data.define(:body, :charset, :content_type, :final_url) do
     def text = Import::Fetch.transcode(body, charset)
   end
@@ -42,13 +46,25 @@ class Import::Fetch
     [response.text, response.final_url]
   end
 
+  # The header's label, else the meta tag's, else UTF-8, skipping any label
+  # Ruby can't transcode from.
   def self.encoding_for(charset, body)
-    charset ||= body.byteslice(0, 4096).to_s.b[/<meta[^>]+charset\s*=\s*["']?([\w.:-]+)/i, 1]
-    encoding = Encoding.find(charset.to_s)
+    meta = body.byteslice(0, 4096).to_s.b[/<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)/i, 1]
+    [charset, meta].each do |label|
+      encoding = encoding_named(label) and return encoding
+    end
+    Encoding::UTF_8
+  end
+
+  def self.encoding_named(label)
+    label = label.to_s.strip
+    return if label.empty? || PSEUDO.include?(label.downcase)
+    encoding = Encoding.find(label)
+    return if encoding.nil? || encoding.dummy?
     # Browsers read the Latin-1 and ASCII labels as Windows-1252, and pages rely on it.
     [Encoding::ISO_8859_1, Encoding::US_ASCII].include?(encoding) ? Encoding::Windows_1252 : encoding
   rescue ArgumentError
-    Encoding::UTF_8
+    nil
   end
 
   # A Response with the body's bytes untouched, whatever the content type.
@@ -66,11 +82,12 @@ class Import::Fetch
     body.dup.force_encoding('UTF-8').scrub('')
   end
 
-  # Absolute http(s) with a host and no userinfo. Returns the URI.
+  # Absolute http(s) with a host, a real port and no userinfo. Returns the URI.
   def self.uri(url)
     uri = URI.parse(url.to_s.strip)
     raise Import::Error, "That isn't a web address." unless uri.is_a?(URI::HTTP) && uri.host.present?
     raise Import::Error, "Links with a username or password in them can't be imported." if uri.userinfo
+    raise Import::Error, "That link's port number isn't valid." unless (1..65_535).cover?(uri.port)
     uri
   rescue URI::InvalidURIError
     raise Import::Error, "That isn't a web address."
@@ -80,15 +97,22 @@ class Import::Fetch
     @limit = limit
   end
 
+  # Timeout bounds the whole fetch, every hop and the time between bytes
+  # included; the per-operation timeouts below only end a stall sooner. An
+  # expiry unwinds through Net::HTTP#start, which closes the socket.
   def get(url)
     @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + self.class::TIMEOUT
-    uri = self.class.uri(url)
-    (REDIRECTS + 1).times do
-      response = request(uri)
-      return response if response.is_a?(Response)
-      uri = response
+    Timeout.timeout(self.class::TIMEOUT) do
+      uri = self.class.uri(url)
+      (REDIRECTS + 1).times do
+        response = request(uri)
+        return response if response.is_a?(Response)
+        uri = response
+      end
+      raise Import::Error, "#{uri.host} redirected too many times."
     end
-    raise Import::Error, "#{uri.host} redirected too many times."
+  rescue Timeout::Error
+    raise Import::Error, 'The page took too long to load.'
   end
 
   private
@@ -99,14 +123,47 @@ class Import::Fetch
     addresses.min_by { it.ipv4? ? 0 : 1 }.to_s
   end
 
-  def read(http, response)
-    body = +''.b
-    response.read_body do |chunk|
-      body << chunk
-      raise Import::Error, "The page is larger than #{ActiveSupport::NumberHelper.number_to_human_size(@limit)}." if body.bytesize > @limit
-      http.read_timeout = remaining
+  # [mime type, charset label]. A malformed header gives what it can.
+  def content_type(header)
+    header = header.to_s
+    match  = header.match(/;\s*charset\s*=\s*(?:"([^"]*)"|([^;\s]*))/i)
+    [header.split(';').first.to_s.strip.downcase, (match[1] || match[2] if match).presence]
+  end
+
+  # Net::HTTP's own decompression is off: its inflater buffers input it
+  # doesn't count, so trailing bytes after a gzip stream would slip past the
+  # limit. Both the bytes off the wire and the bytes inflated are capped.
+  def inflater_for(uri, encoding)
+    case encoding.to_s.strip.downcase
+    when '', 'identity' then nil
+    when 'gzip', 'x-gzip', 'deflate' then Zlib::Inflate.new(Zlib::MAX_WBITS + 32)
+    else raise Import::Error, "#{uri.host} sent the page in a compression that can't be read."
     end
+  end
+
+  def read(uri, response)
+    inflater = inflater_for(uri, response['Content-Encoding'])
+    wire = 0
+    body = +''.b
+    append = ->(bytes) { body << bytes; too_large! if body.bytesize > @limit }
+    response.read_body do |chunk|
+      wire += chunk.bytesize
+      too_large! if wire > @limit
+      if inflater.nil?
+        append.call(chunk)
+      elsif inflater.finished?
+        trailing!(uri)
+      else
+        inflater.inflate(chunk) { append.call(it) }
+        trailing!(uri) if inflater.finished? && inflater.total_in < wire
+      end
+    end
+    raise Import::Error, "The page from #{uri.host} ended before it finished." if inflater && !inflater.finished?
     body
+  rescue Zlib::Error
+    raise Import::Error, "#{uri.host} sent a page that couldn't be decompressed."
+  ensure
+    inflater&.close
   end
 
   def redirect_target(uri, response)
@@ -122,24 +179,25 @@ class Import::Fetch
     left
   end
 
-  # A Response, or the URI a redirect points to. The body is read under the
-  # limit whatever the status, since Net::HTTP reads it in full otherwise.
+  # A Response, or the URI a redirect points to. A redirect or an error
+  # returns before its body is read, and Net::HTTP#start closes the socket.
   def request(uri)
     http = Net::HTTP.new(uri.hostname, uri.port, nil)
     http.ipaddr        = address_for(uri)
     http.use_ssl       = uri.scheme == 'https'
     http.max_retries   = 0
+    http.ignore_eof    = false
     http.open_timeout  = remaining
     http.read_timeout  = remaining
     http.write_timeout = remaining
 
     http.start do
       http.request(request_for(uri)) do |response|
-        body = read(http, response)
         case response
         when Net::HTTPSuccess
-          return Response.new(body:, charset: response.type_params['charset'], content_type: response.content_type.to_s.downcase, final_url: uri.to_s)
-        when Net::HTTPMovedPermanently, Net::HTTPFound, Net::HTTPSeeOther, Net::HTTPTemporaryRedirect, Net::HTTPPermanentRedirect
+          mime, charset = content_type(response['Content-Type'])
+          return Response.new(body: read(uri, response), charset:, content_type: mime, final_url: uri.to_s)
+        when *REDIRECTED
           return redirect_target(uri, response)
         else
           raise Import::Error, "#{uri.host} wants a browser check before it shows the page." if response['cf-mitigated'] == 'challenge'
@@ -149,18 +207,16 @@ class Import::Fetch
     end
   rescue Net::OpenTimeout, Net::ReadTimeout, Net::WriteTimeout, IO::TimeoutError
     raise Import::Error, 'The page took too long to load.'
+  rescue EOFError
+    raise Import::Error, "The page from #{uri.host} ended before it finished."
   rescue OpenSSL::SSL::SSLError
     raise Import::Error, "#{uri.host}'s secure connection couldn't be verified."
-  rescue SystemCallError, IOError, SocketError, Net::HTTPBadResponse, Zlib::Error
+  rescue SystemCallError, IOError, SocketError, Net::HTTPBadResponse, Net::HTTPHeaderSyntaxError
     raise Import::Error, "Couldn't connect to #{uri.host}."
   end
 
   def request_for(uri)
-    Net::HTTP::Get.new(uri).tap do |request|
-      request['Accept']          = ACCEPT
-      request['Accept-Language'] = LANGUAGE
-      request['User-Agent']      = USER_AGENT
-    end
+    Net::HTTP::Get.new(uri, 'Accept' => ACCEPT, 'Accept-Encoding' => ENCODINGS, 'Accept-Language' => LANGUAGE, 'User-Agent' => USER_AGENT)
   end
 
   def resolve(host, port)
@@ -169,6 +225,14 @@ class Import::Fetch
     addresses
   rescue Socket::ResolutionError, IO::TimeoutError
     raise Import::Error, "Couldn't find #{host}."
+  end
+
+  def too_large!
+    raise Import::Error, "The page is larger than #{ActiveSupport::NumberHelper.number_to_human_size(@limit)}."
+  end
+
+  def trailing!(uri)
+    raise Import::Error, "#{uri.host} sent data after the end of the compressed page."
   end
 
 end

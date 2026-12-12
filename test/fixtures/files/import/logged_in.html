@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <meta name="csrf-token" content="abc123">
+  <meta property="og:image" content="/og/stew.jpg">
+  <link rel="stylesheet" href="/site.css">
+  <script type="application/ld+json">
+  { "@context": "https://schema.org", "@type": "Organization", "name": "Example Kitchen" }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "BreadcrumbList", "itemListElement": [] },
+      { "@type": "Recipe", "name": "Logged In Stew", "recipeIngredient": ["1 kg beef"], "recipeInstructions": "Brown, then braise." }
+    ]
+  }
+  </script>
+</head>
+<body class="logged-in" onload="stealCookies()">
+  <div hidden data-user='{"email":"someone@example.com"}'>Secret panel</div>
+  <span aria-hidden="true">Screen-reader copy</span>
+  <div contenteditable="true">Draft reply to the author</div>
+  <main id="content" style="color: red">
+    <h1 class="title">Logged In Stew</h1>
+    <p><a href="/recipes/stew" class="link" onclick="track()">Permalink</a></p>
+    <my-widget data-state="x"><font color="red">Widget text stays</font></my-widget>
+    <img src="/images/stew-step.jpg" alt="Browned beef" width="600" loading="lazy" data-pin="1">
+    <ol start="3" class="steps">
+      <li data-step="3">Brown the beef.</li>
+      <li>Braise for two hours.</li>
+    </ol>
+  </main>
+</body>
+</html>

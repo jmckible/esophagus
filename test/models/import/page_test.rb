@@ -48,10 +48,72 @@ class Import::PageTest < ActiveSupport::TestCase
   test 'html drops styles, embeds, comments and form controls with their values' do
     html = page('top_level').html
     ['color: red', 'Turn on JavaScript', 'icon', 'ads.example.com', 'template text', 'a comment',
-     'someone@example.com', 'secret-token', 'draft comment', 'five stars', 'Post</button>'].each do |gone|
+     'someone@example.com', 'secret-token', 'draft comment', 'five stars', '<button', '<label', '<form'].each do |gone|
       assert_not_includes html, gone
     end
-    assert_includes html, '<label>Email</label>'
+    assert_includes page('top_level').text, 'Email Post'
+  end
+
+  test 'html keeps only structure, text and the attributes that carry meaning' do
+    html = page('logged_in').html
+    ['csrf-token', 'abc123', 'data-user', 'someone@example.com', 'Draft reply', 'onclick', 'stealCookies',
+     'class=', 'style=', 'id=', 'Organization', 'Example Kitchen', 'BreadcrumbList', 'Secret panel', 'Screen-reader copy',
+     'viewport', 'my-widget', '<font'].each do |gone|
+      assert_not_includes html, gone
+    end
+    assert_includes html, '<a href="/recipes/stew">'
+    assert_includes html, '<img src="/images/stew-step.jpg" alt="Browned beef">'
+    assert_includes html, '<ol start="3">'
+    assert_includes html, '<meta property="og:image" content="/og/stew.jpg">'
+    assert_includes html, 'Widget text stays'
+    assert_includes html, '"name":"Logged In Stew"'
+  end
+
+  test 'hidden and editable content never reaches the text' do
+    text = page('logged_in').text
+    ['Secret panel', 'Screen-reader copy', 'Draft reply', 'someone@example.com'].each { assert_not_includes text, it }
+    assert_includes text, 'Widget text stays'
+    assert_includes text, "3. Brown the beef.\n4. Braise for two hours."
+  end
+
+  test 're-parsing the cleaned html gives the same answers' do
+    %w[top_level in_array graph type_array malformed no_block logged_in].each do |name|
+      original = page(name)
+      stored   = Import::Page.new(original.html, url: original.url)
+      assert_equal original.html, stored.html, name
+      assert_equal [original.recipe_data, original.image_url], [stored.recipe_data, stored.image_url], name
+      %i[page article data].each { assert_equal original.text(it), stored.text(it), "#{name} #{it}" }
+    end
+  end
+
+  test 'deep nesting is refused as an import error, and the allowed depth renders' do
+    deep = Import::Page.new("<html><body>#{'<div>' * 5_000}deep</body></html>", url: 'https://example.com/')
+    error = assert_raises(Import::Error) { deep.text }
+    assert_match(/depth/, error.message)
+    assert_raises(Import::Error) { deep.html }
+
+    allowed = Import::Page.new("#{'<div>' * 390}<ul><li>#{'<span>' * 5}fine</li></ul>", url: 'https://example.com/')
+    assert_equal '- fine', allowed.text
+    assert_equal '- fine', allowed.text(:article)
+  end
+
+  test 'a single instruction object or a single section still renders' do
+    single = Import::Page.new(<<~HTML, url: 'https://example.com/')
+      <script type="application/ld+json">{"@type":"Recipe","name":"One Step","recipeIngredient":"1 egg","recipeInstructions":{"@type":"HowToStep","text":"Bake."}}</script>
+    HTML
+    assert_includes single.text(:data), "## Ingredients\n- 1 egg\n\n## Instructions\n1. Bake."
+
+    section = Import::Page.new(<<~HTML, url: 'https://example.com/')
+      <script type="application/ld+json">{"@type":"Recipe","name":"One Section","recipeInstructions":[{"@type":"HowToSection","name":"Cake","itemListElement":{"@type":"HowToStep","text":"Mix."}}]}</script>
+    HTML
+    assert_includes section.text(:data), "## Instructions\nCake\n  1. Mix."
+  end
+
+  test 'a list marker never joins text outside its item' do
+    text = Import::Page.new('<ul><li><button>1 cup flour</button></li><li><input value="secret"></li></ul><p>Preheat oven.</p>', url: 'https://example.com/').text
+    assert_equal "- 1 cup flour\n\nPreheat oven.", text
+    ordered = Import::Page.new('<ol><li></li><li>First</li><li><p>Second</p><p>more</p></li></ol>', url: 'https://example.com/').text
+    assert_equal "1. First\n2. Second\nmore", ordered
   end
 
   test 'page text keeps headings, list markers and paragraph breaks' do
