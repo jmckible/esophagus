@@ -1,6 +1,21 @@
 /* Nav */
 
+/* iOS 26 blurs the top 40px or so of an installed web app's page, at rest as
+   well as on scroll, so what sits or sticks at the top starts below that. */
+:root {
+  --top-inset: 0px;
+}
+
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone) {
+    :root {
+      --top-inset: var(--space-xl);
+    }
+  }
+}
+
 .nav {
+  padding-top: var(--top-inset);
   background-color: var(--bg-surface);
   border-bottom: 1px solid var(--border);
 }

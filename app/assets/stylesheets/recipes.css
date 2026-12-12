@@ -14,7 +14,7 @@
 
 .index-bar {
   position: sticky;
-  top: 0;
+  top: var(--top-inset);
   z-index: 5;
   margin: 14px calc(-1 * var(--space-xl)) 18px;
   background: color-mix(in srgb, var(--bg) 95%, transparent);
