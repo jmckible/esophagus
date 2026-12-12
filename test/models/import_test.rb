@@ -283,11 +283,56 @@ class ImportTest < ActiveSupport::TestCase
     assert_equal ['the recipe, pasted', 'text'], [stale.body, stale.source]
   end
 
+  test 'a supplied page that cannot be read is refused before anything is written' do
+    deep = "<html><body>#{'<div>' * 600}soup#{'</div>' * 600}</body></html>"
+    started = nil
+    assert_no_enqueued_jobs do
+      started = Import.start(cookbooks(:one), url: 'https://example.com/deep', body: deep, source: 'html')
+    end
+    assert_not started.persisted?
+    assert_match(/couldn't be read/, started.errors.full_messages.to_sentence)
+  end
+
+  test 'a restart with a page that cannot be read leaves the attempt and body as they were' do
+    import.update!(state: 'failed', error: 'captcha', body: '<p>captcha</p>', final_url: 'https://example.com/check')
+    deep = "<html><body>#{'<div>' * 600}soup#{'</div>' * 600}</body></html>"
+
+    started = nil
+    assert_no_enqueued_jobs do
+      started = Import.start(cookbooks(:one), url: 'https://example.com/soup', body: deep, source: 'html')
+    end
+    assert_match(/couldn't be read/, started.errors.full_messages.to_sentence)
+    import.reload
+    assert_equal ['failed', 'captcha', '<p>captcha</p>', 'https://example.com/check', 0],
+      [import.state, import.error, import.body, import.final_url, import.attempt]
+  end
+
+  test 'a supplied body drops the address a fetch was redirected to, and the run uses the import url' do
+    import.update!(state: 'failed', error: 'browser check', body: '<p>checking</p>', final_url: 'https://example.com/challenge')
+    assert import.restart(body: PAGE, source: 'html')
+    assert_nil import.reload.final_url
+
+    read = nil
+    formatted = result
+    offline(fetch: -> { flunk 'fetched' }) do
+      replacing(Import::Format, :call, with: ->(page, **) { read = page.url; formatted }) { import.run(1) }
+    end
+    import.reload
+    assert import.done?
+    assert_equal 'https://example.com/soup', read
+    assert_equal 'https://example.com/soup', import.recipe.link
+    assert_nil import.final_url
+  end
+
   test 'a job that cannot be enqueued fails the attempt' do
     replacing(ImportJob, :perform_later, with: ->(*) { raise ActiveJob::EnqueueError, 'queue down' }) do
       started = Import.start(cookbooks(:one), url: 'https://example.com/queue')
-      assert started.reload.failed?
+      # As returned, without a reload: the caller reports from this object
+      assert started.failed?
+      assert started.previously_new_record?
       assert_equal "The import couldn't start. Try again.", started.error
+      assert_not started.changed?
+      assert started.reload.failed?
     end
 
     replacing(ImportJob, :perform_later, with: ->(*) { false }) do

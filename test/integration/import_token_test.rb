@@ -61,6 +61,30 @@ class ImportTokenTest < ActionDispatch::IntegrationTest
     assert_match(/larger than 5 MB/, response.parsed_body['error'])
   end
 
+  test 'a page that cannot be read is a 422 with the reason, and an earlier attempt stays as it was' do
+    deep = "<html><body>#{'<div>' * 600}soup#{'</div>' * 600}</body></html>"
+    shortcut({ url: 'https://example.com/deep', body: deep })
+    assert_response :unprocessable_content
+    assert_match(/couldn't be read/, response.parsed_body['error'])
+    assert_not cookbooks(:one).imports.exists?(url: 'https://example.com/deep')
+
+    import = cookbooks(:one).imports.create!(url: 'https://example.com/soup', state: 'failed', error: 'captcha', body: '<p>captcha</p>')
+    shortcut({ url: 'https://example.com/soup', body: deep })
+    assert_response :unprocessable_content
+    import.reload
+    assert_equal ['failed', '<p>captcha</p>', 0], [import.state, import.body, import.attempt]
+  end
+
+  test 'an import that cannot be queued says so' do
+    replacing(ImportJob, :perform_later, with: ->(*) { raise ActiveJob::EnqueueError, 'queue down' }) do
+      shortcut({ url: 'https://example.com/soup', body: PAGE })
+    end
+    assert_response :created
+    body = response.parsed_body
+    assert_equal ['failed', false], [body['state'], body['existing']]
+    assert_equal "Couldn't import example.com: The import couldn't start. Try again.", body['message']
+  end
+
   test 'a wrong, blank or malformed token is a 401, even with a valid session cookie' do
     log_in
     ['wrongtokenwrongtokenwron', '', 'short', "#{users(:one).import_token} extra"].each do |token|

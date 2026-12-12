@@ -36,6 +36,16 @@ class ImportsTest < ActionDispatch::IntegrationTest
     assert_select '.form-errors', text: "That isn't a web address."
   end
 
+  test 'create lands on the failed import when its job cannot be queued' do
+    replacing(ImportJob, :perform_later, with: ->(*) { raise ActiveJob::EnqueueError, 'queue down' }) do
+      post imports_path, params: { import: { url: 'https://cooking.example.com/stew' } }
+    end
+    import = cookbooks(:one).imports.find_by!(url: 'https://cooking.example.com/stew')
+    assert_redirected_to import_path(import)
+    follow_redirect!
+    assert_select '.import-status', text: "The import couldn't start. Try again."
+  end
+
   test 'create goes to the recipe of a done import' do
     import(state: 'done', recipe: recipes(:trial))
     post imports_path, params: { import: { url: import.url } }
@@ -180,6 +190,13 @@ class ImportsTest < ActionDispatch::IntegrationTest
     import(state: 'failed')
     patch import_path(import), headers: { 'CONTENT_LENGTH' => (ImportRequestLimit::LIMIT + 1).to_s, 'CONTENT_TYPE' => 'application/x-www-form-urlencoded' }, env: { 'rack.input' => StringIO.new('') }
     assert_response :content_too_large
+  end
+
+  test 'a declared length past the limit is refused on every path the router sends to imports' do
+    ['/imports.json', '//imports', '/imports/', "/imports/#{import.id}.json"].each do |path|
+      post path, headers: { 'CONTENT_LENGTH' => (ImportRequestLimit::LIMIT + 1).to_s, 'CONTENT_TYPE' => 'application/json' }, env: { 'rack.input' => StringIO.new('') }
+      assert_response :content_too_large, path
+    end
   end
 
   test 'an encoded form past Rack\'s limit reads as too large' do

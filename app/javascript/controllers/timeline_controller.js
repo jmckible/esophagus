@@ -11,7 +11,11 @@ import { Controller } from '@hotwired/stimulus'
 //   `+1 h`            happens that far into the previous timed step
 // A step without one happens alongside the previous timed step.
 const STORAGE_KEY = 'esophagus.readyAt'
+// The chip grammar, one with app/models/timing_chip.rb: the cases both must
+// read the same way are in test/fixtures/files/timing_chips.json.
+const BOUND = /^\s*(?:\d+(?:\.\d+)?\s*[½¼¾⅓⅔]?|[½¼¾⅓⅔])\s*$/
 const FRACTIONS = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3, '⅔': 2 / 3 }
+const TERM = /(?=[\d½¼¾⅓⅔])(\d+(?:\.\d+)?)?\s*([½¼¾⅓⅔])?\s*(h|hrs?|hours?|m|mins?|minutes?)(?![A-Za-z])/g
 const MINUTE = 60 * 1000
 
 export default class extends Controller {
@@ -117,17 +121,27 @@ export default class extends Controller {
     if (source.startsWith('+')) { kind = 'offset'; source = source.slice(1) }
     else if (/^(≤|<=)/.test(source)) { kind = 'hold'; source = source.replace(/^(≤|<=)/, '') }
     else if (source.endsWith('+')) { kind = 'minimum'; source = source.slice(0, -1) }
-    source = source.replace(/^~/, '').replace(/[\d.½¼¾⅓⅔]+\s*[–-]\s*(?=\d)/g, '')
+    source = source.replace(/^~/, '')
 
+    // Nothing may be left over, and a range reads as its upper end
+    const dash = source.search(/[–-]/)
+    const lower = dash < 0 ? source : source.slice(0, dash)
+    if (dash >= 0 && !BOUND.test(lower) && this.minutesIn(lower) === null) return null
+    const minutes = this.minutesIn(dash < 0 ? lower : source.slice(dash + 1))
+    return minutes === null ? null : { kind, minutes }
+  }
+
+  // Zero terms count for nothing, so "1 h 0 min" is an hour and "0 min" no chip
+  minutesIn(text) {
     let minutes = 0
-    let matched = false
-    for (const [, whole, fraction, unit] of source.matchAll(/(\d+(?:\.\d+)?)?\s*([½¼¾⅓⅔])?\s*(h|hrs?|hours?|m|mins?|minutes?)\b/g)) {
+    let terms = 0
+    const rest = text.replace(TERM, (_, whole, fraction, unit) => {
       const amount = Number(whole || 0) + (FRACTIONS[fraction] || 0)
-      if (!amount) continue
       minutes += unit.startsWith('h') ? amount * 60 : amount
-      matched = true
-    }
-    return matched ? { kind, minutes } : null
+      if (amount > 0) terms++
+      return ''
+    })
+    return terms && !rest.trim() ? minutes : null
   }
 
   // The evening before the ready day, or early the same morning

@@ -8,14 +8,16 @@
 class ImportRequestLimit
 
   LIMIT = 12 * 1024 * 1024
-  PATH  = %r{\A/imports(?:/|\z)}
+  # Matched against the path as the router normalises it, so //imports and
+  # /imports.json, which reach the same actions, are caught too.
+  PATH  = %r{\A/imports(?:[./]|\z)}
 
   def initialize(app)
     @app = app
   end
 
   def call(env)
-    return @app.call(env) unless PATH.match?(env['PATH_INFO'].to_s) && env['CONTENT_LENGTH'].to_i > LIMIT
+    return @app.call(env) unless env['CONTENT_LENGTH'].to_i > LIMIT && PATH.match?(ActionDispatch::Journey::Router::Utils.normalize_path(env['PATH_INFO']))
     [413, { 'content-type' => 'text/plain; charset=utf-8' }, ["That page is too large to import: the limit is 5 MB.\n"]]
   end
 

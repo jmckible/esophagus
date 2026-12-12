@@ -31,16 +31,21 @@ class Import < ApplicationRecord
   scope :unfinished, ->{ where.not(state: 'done') }
 
   # Finds or creates the import for a URL and returns it, with errors when it
-  # couldn't be saved. A supplied body replaces a failed or stalled attempt's.
+  # couldn't be saved or its page couldn't be cleaned. A supplied body
+  # replaces a failed or stalled attempt's.
   def self.start(cookbook, url:, body: nil, source: nil)
     import = cookbook.imports.find_or_initialize_by(url: url.to_s.strip)
     if import.new_record?
       source = body.present? ? source || 'text' : 'fetch'
-      import.assign_attributes(source:, body: body.presence && supplied_body(body, source:, url: import.url))
+      import.source = source
+      import.body = supplied_body(body, source:, url: import.url) if body.present?
       import.enqueue if import.save
     elsif body.present?
       import.restart(body:, source:)
     end
+    import
+  rescue Error => e
+    import.errors.add(:base, e.message)
     import
   rescue ActiveRecord::RecordNotUnique
     cookbook.imports.find_by!(url: url.to_s.strip)
@@ -48,7 +53,8 @@ class Import < ApplicationRecord
 
   # A page from a browser is cleaned before its first write, since the whole
   # document carries account details. One over the limit stays as it is, for
-  # the validation to refuse before anything is written.
+  # the validation to refuse before anything is written. Raises Error when
+  # the page can't be read.
   def self.supplied_body(body, source:, url:)
     return body unless source.to_s == 'html' && body.bytesize <= BODY_LIMIT
     Page.new(body, url:, source: 'html').html
@@ -79,7 +85,9 @@ class Import < ApplicationRecord
   # Begins a new attempt and enqueues it, from failed or stalled only. Decided
   # under the lock, after the reload, so a stale request can't act on a body
   # another one just supplied. refetch drops a fetched body, since a cached
-  # captcha never gets better; a body replaces whatever was there.
+  # captcha never gets better; a body replaces whatever was there, along with
+  # the address a fetch was redirected to, which was the page it replaces.
+  # A body that can't be cleaned leaves the import as it was, with the error.
   def restart(body: nil, source: nil, refetch: false)
     restarted = with_lock do
       next false unless failed? || stalled?
@@ -87,7 +95,7 @@ class Import < ApplicationRecord
       attributes = { state: 'pending', error: nil, attempt: attempt + 1 }
       if body.present?
         source ||= 'text'
-        attributes.merge!(body: Import.supplied_body(body, source:, url:), source:)
+        attributes.merge!(body: Import.supplied_body(body, source:, url:), source:, final_url: nil)
       elsif refetch && source_fetch?
         attributes.merge!(body: nil, final_url: nil)
       end
@@ -98,6 +106,9 @@ class Import < ApplicationRecord
     end
     enqueue if restarted
     restarted
+  rescue Error => e
+    errors.add(:base, e.message)
+    false
   end
 
   # Runs one attempt. Taking it from pending to running is the first write, so
@@ -157,9 +168,14 @@ class Import < ApplicationRecord
   end
 
   # Writes only while the row is in one of the states at this attempt, in
-  # one statement.
+  # one statement. A write that lands is copied to this object, which a
+  # reload would do too but would forget that the import was just created.
   def transition(attempt, from:, **attributes)
-    Import.where(id:, state: from, attempt:).update_all(attributes.merge(updated_at: Time.current)) == 1
+    attributes[:updated_at] = Time.current
+    return false unless Import.where(id:, state: from, attempt:).update_all(attributes) == 1
+    assign_attributes(attributes)
+    clear_attribute_changes(attributes.keys)
+    true
   end
 
   validate :body_within_limit
