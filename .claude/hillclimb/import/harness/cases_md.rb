@@ -40,7 +40,7 @@ out << '- How quantity recall reads: each source ingredient line is matched to o
 out << '- A Format call that never answers is scored as a fail on the metrics its case has (mise, quantities in steps and timing only where a judged cell of ' \
        'the case found them applicable), with serving reliability reported beside it. A harness error or judging still outstanding is reported, never scored.'
 out << ''
-out << "Four rulings on how docs/recipe-format.md reads, made by the eval's lead and pending Jordan's review:"
+out << "Four rulings on how docs/recipe-format.md reads, made by the eval's lead and accepted by Jordan:"
 out << ''
 out << '1. Mise groups are named for the vessel (Pot, Pan, Bowl) or, for a group of one ingredient, for that ingredient.'
 out << "2. quantities_in_steps is n/a only when the recipe measures nothing at all."
