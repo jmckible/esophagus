@@ -1,0 +1,20 @@
+-# locals: (changes:, ingredients:)
+-# What the import changed, and the source's own ingredient lines to check the
+-# rewrite against on the first cook. Collapsed: they're for checking, not cooking.
+.trial-panel-lists
+  - if changes.any?
+    %details.trial-panel-list
+      %summary
+        Changed from the source
+        %span.mono= changes.size
+      %ul
+        - changes.each do |change|
+          %li= change
+  - if ingredients.any?
+    %details.trial-panel-list
+      %summary
+        Source ingredients
+        %span.mono= ingredients.size
+      %ul
+        - ingredients.each do |line|
+          %li= line

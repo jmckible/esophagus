@@ -1,0 +1,37 @@
+- content_for :page_class, 'page--narrow'
+- host = link_host(@import.url)
+= content_for :title, "Import from #{host}"
+
+= page_header 'Import', back: ['Recipes', root_path]
+
+- if @import.pending? && !@import.stalled?
+  %section.panel.recipe-source{ data: { controller: 'refresh' } }
+    %p.label Importing
+    %p.recipe-source-host= host
+    %p.recipe-source-url.mono= @import.url
+    %p.import-status= @import.body.present? ? 'Formatting…' : "Fetching #{host}…"
+    %p.form-help Formatting takes a minute or two. The import waits under Trying if you leave.
+- else
+  %section.panel.recipe-source
+    %p.label= @import.failed? ? "Couldn't import" : 'Stopped'
+    %p.recipe-source-host= link_to "#{host} ↗", @import.url, target: '_blank', rel: 'noopener'
+    %p.recipe-source-url.mono= @import.url
+    %p.import-status= @import.failed? ? @import.error : 'This import stopped before it finished.'
+    - if @import.errors.any?
+      .form-errors= @import.errors.full_messages.to_sentence
+
+    - if @import.failed? && @import.body.blank?
+      -# The fetch itself failed: some sites answer a server with a browser
+      -# check, and trying again never gets past it
+      = render 'imports/paste', import: @import
+      .recipe-source-actions
+        = button_to 'Try again', @import, method: :patch, class: 'btn btn-secondary'
+        = button_to 'Remove', @import, method: :delete, class: 'btn btn-danger', data: { turbo_confirm: 'Remove this import?' }
+    - else
+      .recipe-source-actions
+        = button_to 'Try again', @import, method: :patch, class: 'btn btn-ink'
+        = button_to 'Remove', @import, method: :delete, class: 'btn btn-danger', data: { turbo_confirm: 'Remove this import?' }
+      - if @import.failed?
+        %details.import-details
+          %summary Paste the page text instead
+          = render 'imports/paste', import: @import

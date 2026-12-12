@@ -1,5 +1,7 @@
 class Recipe < ApplicationRecord
 
+  PHOTO_TYPES = { 'image/avif' => '.avif', 'image/jpeg' => '.jpg', 'image/png' => '.png', 'image/webp' => '.webp' }.freeze
+
   has_rich_text :instructions
 
   # 4:3 to match the header slot, at twice its 440px width
@@ -29,6 +31,14 @@ class Recipe < ApplicationRecord
   scope :bases_only, ->{ where(parent_id: nil) }
   scope :kept, ->{ where(trial: false) }
   scope :trial, ->{ where(trial: true) }
+
+  # Fetches the photo through Import::Fetch, which holds every outbound
+  # request to the destination policy.
+  def attach_photo_from(url)
+    response = Import::Fetch.get(url, limit: 10.megabytes)
+    extension = PHOTO_TYPES.fetch(response.content_type) { raise Import::Error, "#{url} is #{response.content_type.presence || 'untyped'}, not a photo." }
+    photo.attach(io: StringIO.new(response.body), filename: "#{name.parameterize}#{extension}", content_type: response.content_type)
+  end
 
   def book_name
     defined?(@book_name) ? @book_name : book&.name
@@ -108,8 +118,10 @@ class Recipe < ApplicationRecord
   validates :name, presence: true
   validate :cannot_be_own_parent
   validate :parent_cannot_be_variant
+  validate :parent_in_same_cookbook
   validate :photo_is_an_image
   validate :book_in_same_cookbook
+  validate :link_is_a_web_address, if: -> { link.present? && link_changed? }
   validate :section_in_same_cookbook
   validate :trial_stands_alone
 
@@ -130,8 +142,19 @@ class Recipe < ApplicationRecord
     errors.add(:parent_id, "must be a base recipe") if parent&.parent_id
   end
 
+  def parent_in_same_cookbook
+    errors.add(:parent_id, "must be in this cookbook") if parent && parent.cookbook_id != cookbook_id
+  end
+
   def book_in_same_cookbook
     errors.add(:book, "must be in this cookbook") if book && book.cookbook_id != cookbook_id
+  end
+
+  def link_is_a_web_address
+    uri = URI.parse(link)
+    errors.add(:link, 'must be a web address starting with http:// or https://') unless uri.is_a?(URI::HTTP) && uri.host.present?
+  rescue URI::InvalidURIError
+    errors.add(:link, 'must be a web address starting with http:// or https://')
   end
 
   def section_in_same_cookbook
@@ -144,8 +167,9 @@ class Recipe < ApplicationRecord
     errors.add(:parent_id, "can't be a recipe on trial") if parent&.trial?
     return unless trial?
 
-    errors.add(:section, "must be empty while on trial") if section_id
-    errors.add(:parent_id, "must be empty while on trial") if parent_id
+    # The objects too: an unsaved one has no id yet, and autosave would fill it in after validation
+    errors.add(:section, "must be empty while on trial") if section_id || section
+    errors.add(:parent_id, "must be empty while on trial") if parent_id || parent
     errors.add(:base, "A recipe with variants can't be on trial") if persisted? && variants.exists?
   end
 

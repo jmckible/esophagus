@@ -10,7 +10,7 @@
     .index-bar-inner
       %button.index-current{ type: 'button', data: { action: 'recipe-index#openSheet' }, 'aria-haspopup': 'dialog' }
         %span.section-mark{ data: { recipe_index_target: 'currentMark' } }
-        %span{ data: { recipe_index_target: 'currentName' } }= @trials.any? ? 'Trying' : @sections.first&.name
+        %span{ data: { recipe_index_target: 'currentName' } }= @trials.any? || @imports.any? ? 'Trying' : @sections.first&.name
         = chevron_down
       %label.index-find
         %svg{ width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'aria-hidden': true }
@@ -21,8 +21,8 @@
         %kbd.mono /
 
   .index-columns
-    - if @trials.any?
-      = render 'recipes/trying', trials: @trials
+    - if @trials.any? || @imports.any?
+      = render 'recipes/trying', trials: @trials, imports: @imports
     - @sections.each do |section|
       %section.index-section{ id: section.dom_id, class: section.hue_class, data: { recipe_index_target: 'section', name: section.name, hue: section.hue_class } }
         %h2.index-section-title
@@ -39,6 +39,11 @@
       %h2 Sections
       %button.text-link{ type: 'button', data: { action: 'recipe-index#top' } } Back to top
     %nav{ 'aria-label': 'Sections' }
+      - if @trials.any? || @imports.any?
+        = link_to '#trying', class: 'index-sheet-link', data: { action: 'recipe-index#jump', name: 'Trying' } do
+          %span.section-mark
+          %span.index-sheet-name Trying
+          %span.mono= @trials.size + @imports.size
       - @sections.each do |section|
         = link_to "##{section.dom_id}", class: ['index-sheet-link', section.hue_class], data: { action: 'recipe-index#jump', name: section.name } do
           %span.section-mark

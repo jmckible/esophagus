@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_12_160100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_12_170000) do
   create_table "action_text_rich_texts", force: :cascade do |t|
     t.text "body"
     t.datetime "created_at", precision: nil, null: false
@@ -116,6 +116,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_160100) do
     t.index ["cookbook_id"], name: "index_recipes_on_cookbook_id"
     t.index ["parent_id"], name: "index_recipes_on_parent_id"
     t.index ["section_id", "name"], name: "index_recipes_on_section_id_and_name"
+    t.check_constraint "NOT trial OR (section_id IS NULL AND parent_id IS NULL)", name: "recipes_trial_stands_alone"
   end
 
   create_table "sections", force: :cascade do |t|

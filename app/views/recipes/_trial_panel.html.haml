@@ -1,4 +1,5 @@
 -# locals: (recipe:)
+- import = recipe.import
 %section.panel.trial-panel
   .trial-panel-main
     .trial-panel-source
@@ -9,6 +10,8 @@
       = form_with url: keep_recipe_path(recipe), method: :patch, class: 'trial-keep' do |f|
         %label.trial-keep-section
           %span.label Keep in
-          = f.collection_select :section_id, Current.cookbook.sections.by_position, :id, :name, { include_blank: 'Uncategorized' }, { class: 'form-control' }
+          = f.collection_select :section_id, Current.cookbook.sections.by_position, :id, :name, { include_blank: 'Uncategorized', selected: import&.section_id }, { class: 'form-control' }
         = f.submit 'Keep', class: 'btn btn-ink'
-      = button_to 'Discard', recipe, method: :delete, class: 'btn btn-danger', data: { turbo_confirm: 'Discard this recipe and its cooks?' }
+      = button_to 'Discard', discard_recipe_path(recipe), method: :delete, class: 'btn btn-danger', data: { turbo_confirm: 'Discard this recipe and its cooks?' }
+  - if import&.adjustments.present? || import&.source_ingredients.present?
+    = render 'recipes/trial_lists', changes: import.adjustments, ingredients: import.source_ingredients

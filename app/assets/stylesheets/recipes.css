@@ -214,6 +214,11 @@
   display: inline;
 }
 
+/* An import isn't a recipe yet, so it has no name to match */
+.is-filtering .index-row--import {
+  display: none;
+}
+
 .index-row-leader {
   flex: 1;
   min-width: var(--space-sm);
@@ -855,6 +860,68 @@
   flex-direction: column;
   gap: var(--space-xs);
   width: 240px;
+}
+
+/* Collapsed below the main row: what the import changed, and the source's
+   own ingredient lines to check the rewrite against */
+.trial-panel-lists {
+  margin-top: var(--space-md);
+  padding-top: var(--space-sm);
+  border-top: 1px dashed var(--leader);
+}
+
+.trial-panel-list summary {
+  padding: var(--space-sm) 0;
+  font-size: var(--fs-md);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.trial-panel-list summary .mono {
+  margin-left: var(--space-xs);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.trial-panel-list ul {
+  padding: 0 0 var(--space-sm) var(--space-lg);
+  font-size: var(--fs-md);
+  line-height: var(--leading-normal);
+  color: var(--text-body);
+}
+
+.trial-panel-list li + li {
+  margin-top: var(--space-xs);
+}
+
+/* Import page: a source panel with what the import is doing, or why it
+   stopped and the ways forward */
+.import-status {
+  margin-top: var(--space-md);
+  font-size: var(--fs-lg);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-normal);
+  color: var(--text-body);
+}
+
+.import-paste {
+  margin-top: var(--space-lg);
+}
+
+.import-paste .btn {
+  margin-top: var(--space-md);
+}
+
+.import-details {
+  margin-top: var(--space-lg);
+}
+
+.import-details summary {
+  padding: var(--space-sm) 0;
+  font-size: var(--fs-md);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
 @media (width < 768px) {

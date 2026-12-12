@@ -138,4 +138,64 @@ class RecipeTest < ActiveSupport::TestCase
       trial.destroy!
     end
   end
+  test 'a changed link must be an absolute http(s) address' do
+    recipe = recipes(:one)
+    ['example.com/soup', 'ftp://example.com/soup', '/r/6', 'https://'].each do |link|
+      recipe.link = link
+      assert_not recipe.valid?, link
+      assert_includes recipe.errors[:link], 'must be a web address starting with http:// or https://'
+    end
+    recipe.link = 'http://example.com/soup'
+    assert recipe.valid?
+    recipe.link = ''
+    assert recipe.valid?
+  end
+
+  test 'attach_photo_from takes an image through the fetcher' do
+    png = Base64.decode64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==')
+    requests = []
+    respond = lambda do |url, limit:|
+      requests << [url, limit]
+      Import::Fetch::Response.new(body: png, charset: nil, content_type: 'image/png', final_url: url)
+    end
+    replacing(Import::Fetch, :get, with: respond) { recipes(:one).attach_photo_from('https://example.com/pork.png') }
+
+    assert_equal [['https://example.com/pork.png', 10.megabytes]], requests
+    assert_equal 'pulled-pork.png', recipes(:one).photo.filename.to_s
+  end
+
+  test 'attach_photo_from refuses what is not a photo' do
+    page = ->(url, **) { Import::Fetch::Response.new(body: '<html>', charset: nil, content_type: 'text/html', final_url: url) }
+    replacing(Import::Fetch, :get, with: page) do
+      error = assert_raises(Import::Error) { recipes(:one).attach_photo_from('https://example.com/pork') }
+      assert_match(/text\/html, not a photo/, error.message)
+    end
+    assert_not recipes(:one).photo.attached?
+  end
+  test 'a trial refuses an unsaved section or parent, not only their ids' do
+    trial = recipes(:trial)
+    trial.section = cookbooks(:one).sections.build(name: 'New', position: 9)
+    trial.parent = cookbooks(:one).recipes.build(name: 'New base')
+
+    assert_not trial.valid?
+    assert trial.errors.of_kind?(:section, 'must be empty while on trial')
+    assert trial.errors.of_kind?(:parent_id, 'must be empty while on trial')
+    assert_no_difference -> { Section.count } => 0, -> { Recipe.count } => 0 do
+      assert_not trial.save
+    end
+  end
+
+  test 'the database refuses a trial with a section or parent' do
+    assert_raises(ActiveRecord::StatementInvalid) { recipes(:trial).update_columns(section_id: sections(:one).id) }
+    assert_raises(ActiveRecord::StatementInvalid) { recipes(:trial).update_columns(parent_id: recipes(:one).id) }
+  end
+
+  test 'a parent must be in the same cookbook' do
+    other = cookbooks(:two).recipes.create!(name: 'Elsewhere')
+    recipe = recipes(:one)
+    recipe.parent = other
+
+    assert_not recipe.valid?
+    assert recipe.errors.of_kind?(:parent_id, 'must be in this cookbook')
+  end
 end

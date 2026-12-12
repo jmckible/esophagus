@@ -1,0 +1,13 @@
+-# locals: (import:)
+-# The way in from a link, at the top of the new-recipe page
+= form_with model: import, url: imports_path, method: :post, class: 'panel' do |f|
+  .panel-header
+    %h2.panel-title= f.label :url, 'From a link'
+  .panel-body
+    - if import.errors.any?
+      .form-errors= import.errors.full_messages.to_sentence
+    .inline-form
+      .form-group
+        = f.url_field :url, class: 'form-control', placeholder: 'https://', required: true, autocomplete: 'off'
+      = f.submit 'Import', class: 'btn btn-ink'
+    .form-help Fetches the page and writes the recipe up in the house format, to try before it joins a section.

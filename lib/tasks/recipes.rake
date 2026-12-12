@@ -1,23 +1,13 @@
-require "net/http"
-
 namespace :recipes do
 
   # Attaches a photo from a URL, usually the source page's og:image:
   #   bin/rails recipes:photo ID=6 URL=https://...
   task photo: :environment do
     recipe = Recipe.find(ENV.fetch('ID'))
-    uri = URI(ENV.fetch('URL'))
-
-    response = Net::HTTP.get_response(uri, 'User-Agent' => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36')
-    abort "#{uri} returned #{response.code}" unless response.is_a?(Net::HTTPSuccess)
-
-    content_type = response['Content-Type'].to_s.split(';').first
-    abort "#{uri} is #{content_type}, not an image" unless content_type&.start_with?('image/')
-
-    extension = { 'image/jpeg' => '.jpg', 'image/png' => '.png', 'image/webp' => '.webp', 'image/avif' => '.avif' }.fetch(content_type) { File.extname(uri.path) }
-    filename = "#{recipe.name.parameterize}#{extension}"
-    recipe.photo.attach(io: StringIO.new(response.body), filename:, content_type:)
-    puts "Attached #{filename} (#{response.body.bytesize / 1024} KB) to ##{recipe.id} #{recipe.name}"
+    recipe.attach_photo_from(ENV.fetch('URL'))
+    puts "Attached #{recipe.photo.filename} (#{recipe.photo.byte_size / 1024} KB) to ##{recipe.id} #{recipe.name}"
+  rescue Import::Error, ActiveRecord::RecordInvalid => e
+    abort e.message
   end
 
   # Receives one recipe from bin/push-recipe as JSON on stdin and replaces

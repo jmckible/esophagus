@@ -14,6 +14,7 @@ class RecipesController < ApplicationController
     @sections << IndexSection.new('section-uncategorized', 'Uncategorized', Section.uncategorized_hue_class(Current.cookbook), uncategorized) if uncategorized.any?
 
     @trials = Current.cookbook.recipes.trial.includes(:variants).abc.to_a
+    @imports = Current.cookbook.imports.unfinished.order(:created_at).to_a
   end
 
   def show
@@ -47,13 +48,21 @@ class RecipesController < ApplicationController
   end
 
   def keep
-    recipe = Current.cookbook.recipes.find params[:id]
+    recipe = Current.cookbook.recipes.trial.find params[:id]
     section = Current.cookbook.sections.find params[:section_id] if params[:section_id].present?
     if recipe.keep(section)
       redirect_to recipe, notice: "Kept in #{section&.name || 'Uncategorized'}", status: :see_other
     else
       redirect_to recipe, alert: recipe.errors.full_messages.to_sentence, status: :see_other
     end
+  end
+
+  # Discard from the trial panel. Only a trial, so a stale panel can't delete
+  # a recipe that has since been kept, and its cooks with it.
+  def discard
+    recipe = Current.cookbook.recipes.trial.find params[:id]
+    recipe.destroy!
+    redirect_to root_url, notice: "Discarded #{recipe.name}", status: :see_other
   end
 
   def destroy
@@ -66,11 +75,11 @@ class RecipesController < ApplicationController
 
   def recipe_params
     permitted = params.fetch(:recipe, {}).permit(:name, :link, :instructions, :section_id, :parent_id, :kid_status, :photo, :remove_photo, :book_name, :book_page)
-    # Convert empty string to nil for association fields
-    permitted[:section_id] = nil if permitted[:section_id].blank?
-    permitted[:parent_id] = nil if permitted[:parent_id].blank?
-    permitted[:kid_status] = nil if permitted[:kid_status].blank?
-    permitted[:book_page] = nil if permitted[:book_page].blank?
+    # A blank select means none, but only for fields the form sent: a trial's
+    # form has no section, and a stale one mustn't clear the section Keep set
+    %i[section_id parent_id kid_status book_page].each do |key|
+      permitted[key] = nil if permitted.key?(key) && permitted[key].blank?
+    end
     permitted
   end
 

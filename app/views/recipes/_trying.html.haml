@@ -1,10 +1,22 @@
--# locals: (trials:)
--# Recipes on trial, ahead of the sections. A section target so the find box
--# filters its rows, but not an IndexSection: rows here needn't be recipes.
+-# locals: (trials:, imports: [])
+-# Recipes on trial and imports still on their way, ahead of the sections. A
+-# section target so the find box filters its rows, but not an IndexSection:
+-# rows here needn't be recipes. Import rows hide while a search is active.
 %section.index-section.index-trying#trying{ data: { recipe_index_target: 'section', name: 'Trying' } }
   %h2.index-section-title
     %span.index-section-name Trying
-    %span.mono= trials.size
+    %span.mono= trials.size + imports.size
   .index-section-rows
+    - imports.each do |import|
+      = link_to (import.persisted? ? import : '#'), class: 'index-row index-row--import' do
+        %span.index-row-name= link_host(import.url)
+        %span.index-row-leader{ 'aria-hidden': true }
+        %span.index-row-count
+          - if import.failed?
+            failed
+          - elsif import.stalled?
+            stopped
+          - else
+            importing
     - trials.each do |recipe|
       = render 'recipes/family', recipe:

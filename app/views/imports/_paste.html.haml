@@ -1,0 +1,6 @@
+-# locals: (import:)
+= form_with model: import, method: :patch, class: 'import-paste' do |f|
+  = f.label :body, 'Paste the page text', class: 'form-label'
+  = f.text_area :body, value: nil, rows: 6, required: true, class: 'form-control'
+  .form-help Open the page in your browser, select all, copy, and paste it here.
+  = f.submit 'Import pasted text', class: 'btn btn-ink'

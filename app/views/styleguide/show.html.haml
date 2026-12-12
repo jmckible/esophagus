@@ -49,9 +49,9 @@
       %span.chip Variant of Pizza
 
 %section.styleguide-index
-  %p.label Index rows: Trying, then sections with favorite (bold), plain, variants
+  %p.label Index rows: Trying with imports on their way, then sections with favorite (bold), plain, variants
   .index-columns
-    = render 'recipes/trying', trials: @trials
+    = render 'recipes/trying', trials: @trials, imports: @imports
     - @samples.each_with_index do |recipe, i|
       %section.index-section{ class: Section.hue_class_for(i) }
         %h2.index-section-title
@@ -64,6 +64,9 @@
 - if @samples.first
   %section.panel
     = render 'recipes/cook_history', recipe: @samples.first
+
+-# The link field, at the top of the new-recipe page
+= render 'imports/field', import: Import.new
 
 %section.panel
   .panel-header
@@ -139,6 +142,7 @@
             %option Vegetables
         = link_to 'Keep', '#', class: 'btn btn-ink'
       = link_to 'Discard', '#', class: 'btn btn-danger'
+  = render 'recipes/trial_lists', changes: ['Converted 1 stick butter to 8 T', 'Estimated 10 min for preheating the oven'], ingredients: ['1 stick (½ cup) unsalted butter', '2 cups all-purpose flour']
 
 %section
   .alert Recipe updated

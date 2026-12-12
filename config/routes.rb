@@ -10,8 +10,10 @@ Rails.application.routes.draw do
   end
 
   resources :cookbooks, only: :update
+  resources :imports, only: %i[new create show update destroy]
   resources :recipes, path: 'r' do
     patch :keep, on: :member
+    delete :discard, on: :member
     resources :cooks, shallow: true
   end
 
