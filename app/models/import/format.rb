@@ -24,6 +24,9 @@ class Import::Format
     The format document below was written for the cookbook's owner and for Claude editing recipes in the app. Two of its parts don't apply here: a source page holds none of Jordan's notes, so "Jordan's changes win" has nothing to act on; and links, books, photos and production are handled outside this call.
   TEXT
 
+  # Unwrapped without a space at their edges; any other tag gets one.
+  INLINE = %w[a abbr b bdi bdo cite data dfn em font i kbd mark q s samp small span sub sup time tt u var wbr].freeze
+
   LIMIT = 400_000
 
   Result = Data.define(:recipe_found, :problem, :name, :instructions, :section, :changes, :source_ingredients, :model, :input_tokens, :output_tokens) do
@@ -32,10 +35,10 @@ class Import::Format
 
   TAGS = %w[h2 ul ol li strong code p].freeze
 
-  attr_reader :cookbook, :page, :reply, :variant
+  attr_reader :cookbook, :effort, :model, :page, :reply, :variant
 
-  def self.call(page, cookbook:, variant:)
-    new(page, cookbook:, variant:).call
+  def self.call(page, cookbook:, variant:, model: Claude::MODEL, effort: Claude::EFFORT)
+    new(page, cookbook:, variant:, model:, effort:).call
   end
 
   # Only the house tags, no attributes, and no whitespace between blocks.
@@ -43,18 +46,26 @@ class Import::Format
     raw = Nokogiri::HTML5.fragment(html.to_s)
     # The sanitizer unwraps tags it doesn't allow, which would leave a script's text behind
     raw.css('script, style, template').each(&:remove)
+    # Unwrapping a break or a block would run its text into the next: "1<br>2 eggs" into "12 eggs"
+    raw.css('br').each { it.replace(Nokogiri::XML::Text.new(' ', raw.document)) }
+    raw.css('*').each do |node|
+      next if TAGS.include?(node.name) || INLINE.include?(node.name)
+      node.add_previous_sibling(Nokogiri::XML::Text.new(' ', raw.document))
+      node.add_next_sibling(Nokogiri::XML::Text.new(' ', raw.document))
+    end
     clean = Rails::HTML5::SafeListSanitizer.new.sanitize(raw.to_html, tags: TAGS, attributes: [])
     fragment = Nokogiri::HTML5.fragment(clean)
     fragment.xpath('.//text()').each do |text|
       if text.content.blank? && between_blocks?(text)
         text.remove
       else
-        text.content = text.content.gsub(/\s*\n\s*/, ' ')
+        # Unicode-wide, so a no-break space can't hide a chip from recipe_timed?
+        text.content = text.content.gsub(/[[:space:]]+/, ' ')
       end
     end
     fragment.css('li, p, h2').each do |block|
-      block.children.first.content = block.children.first.content.lstrip if block.children.first&.text?
-      block.children.last.content  = block.children.last.content.rstrip  if block.children.last&.text?
+      block.children.first.content = block.children.first.content.sub(/\A[[:space:]]+/, '') if block.children.first&.text?
+      block.children.last.content  = block.children.last.content.sub(/[[:space:]]+\z/, '')  if block.children.last&.text?
     end
     fragment.to_html
   end
@@ -85,24 +96,37 @@ class Import::Format
       problems << 'a numbered list inside the ingredients' if ingredients.css('ol').any?
       problems << 'ingredient groups nested more than one deep' if ingredients.css('ul ul').any?
     end
-    if steps
-      problems << 'a list inside a step' if steps.css('ul, ol').any?
-      problems << 'something other than a step in the directions' if significant(steps.children).any? { !(it.element? && it.name == 'li') }
-    end
+    problems << 'a list inside a step' if steps&.css('ul, ol')&.any?
     fragment.css('ul, ol').each do |list|
-      problems << 'text loose in a list' if list.children.any? { it.text? && it.content.present? }
+      problems << 'something other than an item in a list' if significant(list.children).any? { !(it.element? && it.name == 'li') }
     end
-    fragment.css('code').each do |code|
-      chip = code.parent.name == 'li' && code.parent.parent == steps && significant(code.parent.children).first == code
-      problems << 'a timing chip that is not at the opening of a step' unless chip
-    end
-    fragment.css('*').each { problems << "an empty #{it.name}" if it.text.strip.empty? }
+    problems.concat(chip_problems(fragment, steps))
+    fragment.css('*').each { problems << "an empty #{it.name}" if it.text.blank? }
     problems.uniq
   end
 
   def self.between_blocks?(text)
     text.parent.fragment? || %w[ul ol].include?(text.parent.name) ||
       [text.previous_sibling, text.next_sibling].any? { it&.element? && %w[ul ol].include?(it.name) }
+  end
+
+  # Every chip opens a step of the directions, reads under the timeline's
+  # grammar, and has the step's text after it; an offset needs a timed step
+  # before it to be an offset from.
+  def self.chip_problems(fragment, steps)
+    problems = []
+    timed    = false
+    fragment.css('code').each do |code|
+      step = code.parent if code.parent.name == 'li' && code.parent.parent == steps
+      next problems << 'a timing chip that is not at the opening of a step' unless step && significant(step.children).first == code
+
+      chip = TimingChip.parse(code.text)
+      next problems << "a timing chip the timeline can't read (#{code.text.squish})" unless chip
+      problems << 'an offset chip before any timed step' if chip.kind == :offset && !timed
+      timed ||= chip.kind != :offset
+      problems << 'a step that is only a timing chip' if step.children.reject { it == code }.sum('', &:text).blank?
+    end
+    problems
   end
 
   def self.signature_for(element)
@@ -120,10 +144,12 @@ class Import::Format
     nodes.reject { it.comment? || (it.text? && it.content.blank?) }
   end
 
-  private_class_method :between_blocks?, :signature_for, :significant
+  private_class_method :between_blocks?, :chip_problems, :signature_for, :significant
 
-  def initialize(page, cookbook:, variant:)
+  def initialize(page, cookbook:, variant:, model: Claude::MODEL, effort: Claude::EFFORT)
     @cookbook = cookbook
+    @effort   = effort
+    @model    = model
     @page     = page
     @variant  = variant.to_sym
   end
@@ -132,7 +158,7 @@ class Import::Format
     size = system_prompt.length + prompt.length + schema.to_json.length
     raise Import::Error, "This page is too long to import (#{size.to_fs(:delimited)} characters; the limit is #{LIMIT.to_fs(:delimited)})." if size > LIMIT
 
-    @reply = Claude.call(system: system_prompt, prompt:, schema:)
+    @reply = Claude.call(system: system_prompt, prompt:, schema:, model:, effort:)
     output = reply.output
     return result(problem: output['problem'].presence || "The page doesn't hold a recipe.", recipe_found: false) unless output['recipe_found']
 

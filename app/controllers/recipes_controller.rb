@@ -48,21 +48,24 @@ class RecipesController < ApplicationController
   end
 
   def keep
-    recipe = Current.cookbook.recipes.trial.find params[:id]
+    recipe = Current.cookbook.recipes.find params[:id]
     section = Current.cookbook.sections.find params[:section_id] if params[:section_id].present?
     if recipe.keep(section)
       redirect_to recipe, notice: "Kept in #{section&.name || 'Uncategorized'}", status: :see_other
+    elsif recipe.errors.of_kind?(:base, :stale)
+      redirect_to recipe, notice: 'Already kept', status: :see_other
     else
       redirect_to recipe, alert: recipe.errors.full_messages.to_sentence, status: :see_other
     end
   end
 
-  # Discard from the trial panel. Only a trial, so a stale panel can't delete
-  # a recipe that has since been kept, and its cooks with it.
   def discard
-    recipe = Current.cookbook.recipes.trial.find params[:id]
-    recipe.destroy!
-    redirect_to root_url, notice: "Discarded #{recipe.name}", status: :see_other
+    recipe = Current.cookbook.recipes.find params[:id]
+    if recipe.discard
+      redirect_to root_url, notice: "Discarded #{recipe.name}", status: :see_other
+    else
+      redirect_to recipe, notice: 'Already kept, so not discarded', status: :see_other
+    end
   end
 
   def destroy

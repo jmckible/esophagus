@@ -164,11 +164,56 @@ class RecipeTest < ActiveSupport::TestCase
     assert_equal 'pulled-pork.png', recipes(:one).photo.filename.to_s
   end
 
+  test 'attach_photo_from goes by the bytes, not the header: an SVG labelled PNG is refused' do
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
+    page = ->(url, **) { Import::Fetch::Response.new(body: svg.b, charset: nil, content_type: 'image/png', final_url: url) }
+    replacing(Import::Fetch, :get, with: page) do
+      error = assert_raises(Import::Error) { recipes(:one).attach_photo_from('https://example.com/pork.png') }
+      assert_match(%r{image/svg\+xml}, error.message)
+    end
+    assert_not recipes(:one).photo.attached?
+  end
+
+  test 'attach_photo_from refuses an image too large on a side' do
+    wide = Vips::Image.black(Recipe::PHOTO_SIDE + 1, 1).pngsave_buffer
+    page = ->(url, **) { Import::Fetch::Response.new(body: wide, charset: nil, content_type: 'image/png', final_url: url) }
+    replacing(Import::Fetch, :get, with: page) do
+      error = assert_raises(Import::Error) { recipes(:one).attach_photo_from('https://example.com/wide.png') }
+      assert_match(/larger than 12000 px/, error.message)
+    end
+  end
+
+  test 'a new photo must be one the page can resize' do
+    recipe = recipes(:one)
+    recipe.photo.attach(io: StringIO.new('<svg xmlns="http://www.w3.org/2000/svg"/>'), filename: 'x.svg', content_type: 'image/svg+xml')
+    assert_not recipe.valid?
+    assert_includes recipe.errors[:photo], 'must be a photo, such as a JPEG, PNG or WebP'
+  end
+
+  test 'keep and discard recheck the row: a stale copy acts on nothing' do
+    first  = Recipe.find(recipes(:trial).id)
+    second = Recipe.find(recipes(:trial).id)
+    assert first.keep(sections(:two))
+
+    assert_not second.keep(sections(:one))
+    assert second.errors.of_kind?(:base, :stale)
+    assert_not second.discard
+    assert Recipe.exists?(recipes(:trial).id)
+    assert_equal sections(:two), recipes(:trial).reload.section
+  end
+
+  test 'discard deletes a trial and its cooks' do
+    recipes(:trial).cooks.create!(date: Time.zone.today)
+    assert_difference -> { Recipe.count } => -1, -> { Cook.count } => -1 do
+      assert Recipe.find(recipes(:trial).id).discard
+    end
+  end
+
   test 'attach_photo_from refuses what is not a photo' do
     page = ->(url, **) { Import::Fetch::Response.new(body: '<html>', charset: nil, content_type: 'text/html', final_url: url) }
     replacing(Import::Fetch, :get, with: page) do
       error = assert_raises(Import::Error) { recipes(:one).attach_photo_from('https://example.com/pork') }
-      assert_match(/text\/html, not a photo/, error.message)
+      assert_match(/text\/html, not a JPEG/, error.message)
     end
     assert_not recipes(:one).photo.attached?
   end

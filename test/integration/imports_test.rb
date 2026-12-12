@@ -149,4 +149,62 @@ class ImportsTest < ActionDispatch::IntegrationTest
     assert_select '.trial-panel-lists details', 2
     assert_select 'input[name=?]', 'import[url]'
   end
+
+  test 'a running import shows its progress like a pending one' do
+    import(state: 'running', body: '<p>page</p>')
+    get import_path(import)
+    assert_select '[data-controller=refresh] .import-status', text: 'Formatting…'
+  end
+
+  test 'Try again on a running import that has not stalled starts nothing' do
+    import(state: 'running')
+    assert_no_enqueued_jobs { patch import_path(import) }
+    assert_redirected_to import_path(import)
+    assert_equal 0, import.reload.attempt
+  end
+
+  test 'remove leaves an import that completed after the page loaded' do
+    import(state: 'done', recipe: recipes(:trial))
+    delete import_path(import)
+    assert_redirected_to import_path(import)
+    assert Import.exists?(import.id)
+  end
+
+  test 'the paste form is multipart' do
+    import(state: 'failed')
+    get import_path(import)
+    assert_select 'form.import-paste[enctype=?]', 'multipart/form-data'
+  end
+
+  test 'a declared length past the limit is refused before parsing' do
+    import(state: 'failed')
+    patch import_path(import), headers: { 'CONTENT_LENGTH' => (ImportRequestLimit::LIMIT + 1).to_s, 'CONTENT_TYPE' => 'application/x-www-form-urlencoded' }, env: { 'rack.input' => StringIO.new('') }
+    assert_response :content_too_large
+  end
+
+  test 'an encoded form past Rack\'s limit reads as too large' do
+    import(state: 'failed')
+    patch import_path(import), params: { import: { body: 'x' * (4.megabytes + 1) } }
+    assert_response :unprocessable_content
+    assert_select '.form-errors', text: /larger than 5 MB/
+    assert import.reload.failed?
+  end
+
+  test 'a pasted page over the limit is refused with the reason' do
+    import(state: 'failed')
+    patch import_path(import), params: { import: { body: 'x' * (Import::BODY_LIMIT + 1) } }, headers: { 'CONTENT_TYPE' => 'multipart/form-data' }
+    assert_response :unprocessable_content
+    assert_select '.form-errors', text: /larger than 5 MB/
+  end
+
+  test 'a recipe whose photo cannot be resized still shows, and so does its form' do
+    blob = ActiveStorage::Blob.create_and_upload!(io: StringIO.new('<svg xmlns="http://www.w3.org/2000/svg"/>'), filename: 'x.svg', content_type: 'image/svg+xml')
+    ActiveStorage::Attachment.create!(record: recipes(:one), name: 'photo', blob:)
+
+    get recipe_path(recipes(:one))
+    assert_response :success
+    assert_select '.recipe-head-photo', count: 0
+    get edit_recipe_path(recipes(:one))
+    assert_response :success
+  end
 end

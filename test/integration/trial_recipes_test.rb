@@ -90,7 +90,8 @@ class TrialRecipesTest < ActionDispatch::IntegrationTest
 
     patch keep_recipe_path(recipes(:trial)), params: { section_id: sections(:one).id }
 
-    assert_response :not_found
+    assert_redirected_to recipe_path(recipes(:trial))
+    assert_equal 'Already kept', flash[:notice]
     assert_equal sections(:two), recipes(:trial).reload.section
   end
 
@@ -109,7 +110,8 @@ class TrialRecipesTest < ActionDispatch::IntegrationTest
     assert_no_difference -> { Recipe.count } => 0, -> { Cook.count } => 0 do
       delete discard_recipe_path(recipes(:trial))
     end
-    assert_response :not_found
+    assert_redirected_to recipe_path(recipes(:trial))
+    assert_equal 'Already kept, so not discarded', flash[:notice]
   end
 
   test 'the trial panel discards through the trial-only action, and kept recipes still delete' do

@@ -44,10 +44,14 @@ export default class extends Controller {
     const total = steps.reduce((sum, step) => Math.max(sum, step.consumes ? step.start + step.planned : 0), 0)
     const base = ready.getTime() - total * MINUTE
 
+    // Steps before the first timed one (prep) wait here for the start time
+    const leading = []
+    let started = false
     let parentLabel = null
     for (const step of steps) {
       let label
       if (step.kind === 'alongside') {
+        if (!started) leading.push(step)
         label = parentLabel
       } else {
         const at = new Date(base + step.start * MINUTE)
@@ -62,18 +66,25 @@ export default class extends Controller {
         } else {
           label = this.when(at, ready)
         }
+        if (!started) {
+          const start = label === 'Night before' ? label : this.when(at, ready)
+          for (const prep of leading) this.label(prep.element, start)
+          started = true
+        }
         if (step.consumes) parentLabel = label
       }
       this.label(step.element, label)
     }
 
-    const first = steps[0] && this.labelOf(steps[0].element)
-    const firstClock = steps.map((step) => this.labelOf(step.element)).find((label) => label && label !== 'Night before')
+    const labels = steps.map((step) => this.labelOf(step.element)).filter(Boolean)
+    const first = labels[0]
+    const firstClock = labels.find((label) => label !== 'Night before')
     const [, day, clock] = first?.match(/^(Day before|\d+ days before), (.*)$/) || []
     this.summaryTarget.textContent =
-      first === 'Night before' ? `Start the night before, then at ${firstClock}`
-        : day ? `Start ${day === 'Day before' ? 'the day before' : day} at ${clock}`
-          : `Start at ${first}`
+      !first ? ''
+        : first === 'Night before' ? (firstClock ? `Start the night before, then at ${firstClock}` : 'Start the night before')
+          : day ? `Start ${day === 'Day before' ? 'the day before' : day} at ${clock}`
+            : `Start at ${first}`
   }
 
   // Minutes from the first step, for each step in the directions

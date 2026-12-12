@@ -53,7 +53,7 @@
     .panel-header
       %h2.panel-title Photo
     .panel-body
-      - if recipe.photo.attached?
+      - if recipe.photo.attached? && recipe.photo.variable?
         = image_tag recipe.photo.variant(:header), class: 'form-photo', alt: ''
       .form-group
         = f.label :photo, (recipe.photo.attached? ? 'Replace photo' : 'Photo'), class: 'form-label'

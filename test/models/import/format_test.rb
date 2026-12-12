@@ -173,4 +173,36 @@ class Import::FormatTest < ActiveSupport::TestCase
     assert_match(/too long/, error.message)
   end
 
+  test 'sanitize keeps breaks and unwrapped blocks from running words together' do
+    clean = Import::Format.sanitize('<ul><li>1<br>2 eggs</li><li>Stir<br/>then simmer.</li></ul><ol><li><div>Stir</div><div>then simmer.</div></li></ol>')
+    assert_equal '<ul><li>1 2 eggs</li><li>Stir then simmer.</li></ul><ol><li>Stir then simmer.</li></ol>', clean
+    assert_equal '<p>1½ c</p>', Import::Format.sanitize('<p>1<em>½</em> c</p>')
+  end
+
+  test 'sanitize turns a no-break space before a chip into nothing, so the page sees the chip' do
+    clean = Import::Format.sanitize(HOUSE.sub('<li><code>6 h+</code>', "<li>&nbsp;\u00A0<code>6 h+</code>"))
+    assert_includes clean, '<li><code>6 h+</code>'
+    recipe = Recipe.new(instructions: clean)
+    assert ApplicationController.helpers.recipe_timed?(recipe)
+  end
+
+  test 'a chip the timeline cannot read' do
+    assert_includes problems(HOUSE.sub('6 h+', 'overnight')), "a timing chip the timeline can't read (overnight)"
+    assert_includes problems(HOUSE.sub('6 h+', 'about 6 h')), "a timing chip the timeline can't read (about 6 h)"
+  end
+
+  test 'an offset chip needs a timed step before it' do
+    assert_includes problems(HOUSE.sub('6 h+', '+1 h')), 'an offset chip before any timed step'
+    assert_empty problems(HOUSE.sub('<li>Smoke until', '<li><code>+1 h</code> Smoke until'))
+  end
+
+  test 'a step that is only a chip' do
+    assert_includes problems(HOUSE.sub('<li>Smoke until it yields to a fork.</li>', '<li><code>10 min</code> </li>')), 'a step that is only a timing chip'
+  end
+
+  test 'lists hold only items, and an item of no-break spaces is empty' do
+    assert_includes problems(HOUSE.sub('<li><strong>Pork</strong><ul><li>8 lb pork shoulder</li></ul></li>', '<p>8 lb pork</p>')), 'something other than an item in a list'
+    assert_includes problems(HOUSE.sub('<li>1 T paprika</li>', '<li>&nbsp;</li>')), 'an empty li'
+  end
+
 end

@@ -1,5 +1,7 @@
 class Recipe < ApplicationRecord
 
+  PHOTO_LIMIT = 10.megabytes
+  PHOTO_SIDE  = 12_000
   PHOTO_TYPES = { 'image/avif' => '.avif', 'image/jpeg' => '.jpg', 'image/png' => '.png', 'image/webp' => '.webp' }.freeze
 
   has_rich_text :instructions
@@ -33,11 +35,24 @@ class Recipe < ApplicationRecord
   scope :trial, ->{ where(trial: true) }
 
   # Fetches the photo through Import::Fetch, which holds every outbound
-  # request to the destination policy.
-  def attach_photo_from(url)
-    response = Import::Fetch.get(url, limit: 10.megabytes)
-    extension = PHOTO_TYPES.fetch(response.content_type) { raise Import::Error, "#{url} is #{response.content_type.presence || 'untyped'}, not a photo." }
-    photo.attach(io: StringIO.new(response.body), filename: "#{name.parameterize}#{extension}", content_type: response.content_type)
+  # request to the destination policy, and checks the bytes themselves: the
+  # format, then the size. Attaches under the row lock; with replace: false a
+  # photo attached meanwhile stays. Returns whether it attached.
+  def attach_photo_from(url, replace: true)
+    download = Import::Fetch.get(url, limit: PHOTO_LIMIT)
+    type = Marcel::MimeType.for(StringIO.new(download.body))
+    extension = PHOTO_TYPES.fetch(type) { raise Import::Error, "#{url} is #{type}, not a JPEG, PNG, WebP or AVIF photo." }
+    image = Vips::Image.new_from_buffer(download.body, '')
+    raise Import::Error, "#{url} is #{image.width}×#{image.height}, larger than #{PHOTO_SIDE} px on a side." if [image.width, image.height].max > PHOTO_SIDE
+
+    with_lock do
+      next false if !replace && photo.attached?
+      attached = photo.attach(io: StringIO.new(download.body), filename: "#{name.parameterize}#{extension}", content_type: type)
+      raise Import::Error, "The photo couldn't be attached: #{errors.full_messages.to_sentence}" unless attached
+      true
+    end
+  rescue Vips::Error
+    raise Import::Error, "#{url} couldn't be read as an image."
   end
 
   def book_name
@@ -53,6 +68,16 @@ class Recipe < ApplicationRecord
   # "Dinner, p. 77"
   def book_source
     [book_name, ("p. #{book_page}" if book_page)].compact.join(', ') if book
+  end
+
+  # Deletes a trial and its cooks. Locked and rechecked, so a stale Discard
+  # can't delete a recipe that was kept meanwhile; that comes back false.
+  def discard
+    with_lock do
+      next stale('was kept, so it was not discarded') unless trial?
+      destroy!
+      true
+    end
   end
 
   def display_name
@@ -90,8 +115,16 @@ class Recipe < ApplicationRecord
     Cook.where(recipe_id: [id] + variant_ids).order(:date)
   end
 
+  # Files a trial in a section. Locked and rechecked, so a stale Keep can't
+  # refile a recipe that was kept meanwhile; that comes back false with a
+  # :stale error.
   def keep(section)
-    update(section:, trial: false)
+    with_lock do
+      next stale('was already kept') unless trial?
+      next true if update(section:, trial: false)
+      restore_attributes
+      false
+    end
   end
 
   # Median days between cooks. Unlike expected_interval this ignores the time
@@ -105,6 +138,11 @@ class Recipe < ApplicationRecord
   end
 
   private
+
+  def stale(message)
+    errors.add(:base, :stale, message:)
+    false
+  end
 
   def expected_interval
     # Calculate expected days between cooks based on recipe's lifetime and frequency
@@ -173,7 +211,9 @@ class Recipe < ApplicationRecord
     errors.add(:base, "A recipe with variants can't be on trial") if persisted? && variants.exists?
   end
 
+  # A new photo must be one the header variant can be made from: an SVG
+  # passes as image/* but can't be resized, and takes the page down.
   def photo_is_an_image
-    errors.add(:photo, "must be an image") if photo.attached? && !photo.content_type.to_s.start_with?('image/')
+    errors.add(:photo, "must be a photo, such as a JPEG, PNG or WebP") if attachment_changes['photo'] && photo.attached? && !photo.variable?
   end
 end

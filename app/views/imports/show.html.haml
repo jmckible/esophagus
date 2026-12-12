@@ -4,7 +4,7 @@
 
 = page_header 'Import', back: ['Recipes', root_path]
 
-- if @import.pending? && !@import.stalled?
+- if @import.working? && !@import.stalled?
   %section.panel.recipe-source{ data: { controller: 'refresh' } }
     %p.label Importing
     %p.recipe-source-host= host

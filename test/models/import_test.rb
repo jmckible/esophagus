@@ -125,7 +125,9 @@ class ImportTest < ActiveSupport::TestCase
 
   test 'a restart during the format leaves the old attempt with nothing to write' do
     format = lambda do
-      Import.find(import.id).restart
+      stalled = Import.find(import.id)
+      stalled.update_columns(updated_at: 1.hour.ago)
+      assert stalled.restart
       result(recipe_found: false, problem: 'late failure')
     end
     assert_no_difference -> { Recipe.count } do
@@ -161,7 +163,7 @@ class ImportTest < ActiveSupport::TestCase
   test 'restart refetches a fetched body and enqueues the next attempt' do
     import.update!(state: 'failed', error: 'captcha', body: '<p>captcha</p>', final_url: 'https://example.com/soup/')
 
-    assert_enqueued_with(job: ImportJob, args: [import, 1]) do
+    assert_enqueued_with(job: ImportJob, args: [import.id, 1]) do
       assert import.restart(refetch: true)
     end
     import.reload
@@ -244,9 +246,112 @@ class ImportTest < ActiveSupport::TestCase
     assert import.stalled?
   end
 
+  test 'a second execution of an attempt finds it running and writes nothing' do
+    second = Import.find(import.id)
+    fetches = 0
+    fetch = lambda do
+      fetches += 1
+      second.run(0)
+      [PAGE, 'https://example.com/soup/first']
+    end
+    offline(fetch:) { import.run(0) }
+
+    assert_equal 1, fetches
+    import.reload
+    assert import.done?
+    assert_equal 'https://example.com/soup/first', import.final_url
+    assert_equal 'https://example.com/soup/first', import.recipe.link
+  end
+
+  test 'restart refuses an import that is running and not stalled' do
+    import.update_columns(state: 'running')
+    assert_no_enqueued_jobs { assert_not import.restart(refetch: true) }
+
+    import.update_columns(updated_at: 1.hour.ago)
+    assert import.restart(refetch: true)
+    assert_equal 1, import.reload.attempt
+  end
+
+  test 'restart decides on the row as it is under the lock, not as a stale copy saw it' do
+    import.update!(state: 'failed', body: '<p>captcha</p>')
+    stale = Import.find(import.id)
+    import.restart(body: 'the recipe, pasted')
+    import.update_columns(state: 'failed')
+
+    assert stale.restart(refetch: true)
+    stale.reload
+    assert_equal ['the recipe, pasted', 'text'], [stale.body, stale.source]
+  end
+
+  test 'a job that cannot be enqueued fails the attempt' do
+    replacing(ImportJob, :perform_later, with: ->(*) { raise ActiveJob::EnqueueError, 'queue down' }) do
+      started = Import.start(cookbooks(:one), url: 'https://example.com/queue')
+      assert started.reload.failed?
+      assert_equal "The import couldn't start. Try again.", started.error
+    end
+
+    replacing(ImportJob, :perform_later, with: ->(*) { false }) do
+      started = Import.start(cookbooks(:one), url: 'https://example.com/queue-two')
+      assert started.reload.failed?
+    end
+  end
+
+  test 'the job takes an id, and a missing import is nothing to run' do
+    assert_nothing_raised { ImportJob.perform_now(0, 0) }
+  end
+
+  test 'remove deletes a failed or stalled import, never one a job may finish' do
+    import.update_columns(state: 'running')
+    assert_not import.remove
+
+    import.update_columns(updated_at: 1.hour.ago)
+    assert import.remove
+    assert_not Import.exists?(import.id)
+  end
+
+  test 'remove loses to a job that completed after the page loaded' do
+    import.update_columns(state: 'failed')
+    loaded = Import.find(import.id)
+    import.update_columns(state: 'done', recipe_id: recipes(:trial).id)
+
+    assert_not loaded.remove
+    assert Import.exists?(import.id)
+  end
+
+  test 'a page that cleans up over the limit fails before the model is called' do
+    big = "<html><body><article>#{'<p>soup</p>' * 600_000}</article></body></html>"
+    offline(fetch: -> { [big, 'https://example.com/soup'] }, format: -> { flunk 'called the model' }) { import.run(0) }
+
+    import.reload
+    assert import.failed?
+    assert_match(/larger than/, import.error)
+    assert_nil import.body
+  end
+
+  test 'a supplied HTML page is cleaned before its first write' do
+    page = '<html><body><form><input name="email" value="me@example.com"></form><script>secret()</script><p>Soup</p></body></html>'
+    started = Import.start(cookbooks(:one), url: 'https://example.com/html', body: page, source: 'html')
+    assert_not_includes started.reload.body, 'me@example.com'
+    assert_not_includes started.body, 'secret()'
+
+    started.update_columns(state: 'failed')
+    started.restart(body: page, source: 'html')
+    assert_not_includes started.reload.body, 'secret()'
+  end
+
+  test 'a late photo leaves the one attached meanwhile' do
+    attach_own = lambda do
+      Recipe.trial.find_by!(name: 'Lentil Soup').photo.attach(io: StringIO.new(PNG), filename: 'mine.png', content_type: 'image/png')
+      Import::Fetch::Response.new(body: PNG, charset: nil, content_type: 'image/png', final_url: 'https://example.com/soup.jpg')
+    end
+    offline(photo: attach_own) { import.run(0) }
+
+    assert_equal 'mine.png', import.reload.recipe.photo.filename.to_s
+  end
+
   test 'the job fails the attempt on an unexpected error and re-raises' do
     assert_raises(RuntimeError) do
-      offline(format: -> { raise 'boom' }) { ImportJob.perform_now(import, 0) }
+      offline(format: -> { raise 'boom' }) { ImportJob.perform_now(import.id, 0) }
     end
     assert import.reload.failed?
     assert_equal 'Something went wrong during the import.', import.error
