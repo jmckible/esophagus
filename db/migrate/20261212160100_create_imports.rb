@@ -11,7 +11,7 @@ class CreateImports < ActiveRecord::Migration[8.1]
       t.string :state, null: false, default: 'pending'
       t.integer :attempt, null: false, default: 0
       t.string :error
-      t.json :changes, default: []
+      t.json :adjustments, default: []
       t.json :source_ingredients, default: []
       t.string :model
       t.integer :input_tokens

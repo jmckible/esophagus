@@ -41,7 +41,7 @@ create_table :imports do |t|
   t.string  :state, null: false, default: 'pending'   # pending | failed | done
   t.integer :attempt, null: false, default: 0
   t.string  :error
-  t.json    :changes, default: []           # what the model converted, guessed or dropped
+  t.json    :adjustments, default: []       # what the model converted, guessed or dropped (`changes` is taken by Active Record)
   t.json    :source_ingredients, default: []
   t.string  :model                          # the model that served it, from the response
   t.integer :input_tokens, :output_tokens

@@ -85,7 +85,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_12_160100) do
     t.string "state", default: "pending", null: false
     t.integer "attempt", default: 0, null: false
     t.string "error"
-    t.json "changes", default: []
+    t.json "adjustments", default: []
     t.json "source_ingredients", default: []
     t.string "model"
     t.integer "input_tokens"
