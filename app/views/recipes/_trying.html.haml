@@ -1,0 +1,10 @@
+-# locals: (trials:)
+-# Recipes on trial, ahead of the sections. A section target so the find box
+-# filters its rows, but not an IndexSection: rows here needn't be recipes.
+%section.index-section.index-trying#trying{ data: { recipe_index_target: 'section', name: 'Trying' } }
+  %h2.index-section-title
+    %span.index-section-name Trying
+    %span.mono= trials.size
+  .index-section-rows
+    - trials.each do |recipe|
+      = render 'recipes/family', recipe:

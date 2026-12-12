@@ -27,7 +27,7 @@ namespace :recipes do
   # Prints what it replaced for the caller to keep as a backup.
   task import: :environment do
     payload = JSON.parse($stdin.read)
-    recipe = Recipe.find(payload.fetch('id'))
+    recipe = Recipe.kept.find(payload.fetch('id'))
     abort "Name mismatch: production ##{recipe.id} is #{recipe.name.inspect}, not #{payload['name'].inspect}" unless recipe.name == payload['name']
 
     current = recipe.instructions&.body&.to_html.to_s

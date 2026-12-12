@@ -15,6 +15,7 @@ class Recipe < ApplicationRecord
   belongs_to :book, optional: true
 
   has_many :cooks, dependent: :destroy
+  has_one :import, dependent: :destroy
   has_many :variants, class_name: 'Recipe', foreign_key: :parent_id, dependent: :nullify
 
   # nil = not yet assessed
@@ -26,6 +27,8 @@ class Recipe < ApplicationRecord
 
   scope :abc, ->{ reorder(name: :asc) }
   scope :bases_only, ->{ where(parent_id: nil) }
+  scope :kept, ->{ where(trial: false) }
+  scope :trial, ->{ where(trial: true) }
 
   def book_name
     defined?(@book_name) ? @book_name : book&.name
@@ -77,6 +80,10 @@ class Recipe < ApplicationRecord
     Cook.where(recipe_id: [id] + variant_ids).order(:date)
   end
 
+  def keep(section)
+    update(section:, trial: false)
+  end
+
   # Median days between cooks. Unlike expected_interval this ignores the time
   # before the first cook, and one long lapse doesn't drag it out.
   def typical_interval
@@ -103,6 +110,8 @@ class Recipe < ApplicationRecord
   validate :parent_cannot_be_variant
   validate :photo_is_an_image
   validate :book_in_same_cookbook
+  validate :section_in_same_cookbook
+  validate :trial_stands_alone
 
   before_validation if: -> { defined?(@book_name) } do
     self.book = @book_name.presence && cookbook.books.find_or_initialize_by(name: @book_name)
@@ -123,6 +132,21 @@ class Recipe < ApplicationRecord
 
   def book_in_same_cookbook
     errors.add(:book, "must be in this cookbook") if book && book.cookbook_id != cookbook_id
+  end
+
+  def section_in_same_cookbook
+    errors.add(:section, "must be in this cookbook") if section && section.cookbook_id != cookbook_id
+  end
+
+  # What keeps a trial private: a section would list it on the public
+  # cookbook, and a family would show its name beside a kept recipe.
+  def trial_stands_alone
+    errors.add(:parent_id, "can't be a recipe on trial") if parent&.trial?
+    return unless trial?
+
+    errors.add(:section, "must be empty while on trial") if section_id
+    errors.add(:parent_id, "must be empty while on trial") if parent_id
+    errors.add(:base, "A recipe with variants can't be on trial") if persisted? && variants.exists?
   end
 
   def photo_is_an_image

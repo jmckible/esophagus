@@ -10,7 +10,7 @@
     .index-bar-inner
       %button.index-current{ type: 'button', data: { action: 'recipe-index#openSheet' }, 'aria-haspopup': 'dialog' }
         %span.section-mark{ data: { recipe_index_target: 'currentMark' } }
-        %span{ data: { recipe_index_target: 'currentName' } }= @sections.first&.name
+        %span{ data: { recipe_index_target: 'currentName' } }= @trials.any? ? 'Trying' : @sections.first&.name
         = chevron_down
       %label.index-find
         %svg{ width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'aria-hidden': true }
@@ -21,6 +21,8 @@
         %kbd.mono /
 
   .index-columns
+    - if @trials.any?
+      = render 'recipes/trying', trials: @trials
     - @sections.each do |section|
       %section.index-section{ id: section.dom_id, class: section.hue_class, data: { recipe_index_target: 'section', name: section.name, hue: section.hue_class } }
         %h2.index-section-title

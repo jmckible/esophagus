@@ -11,6 +11,7 @@ Rails.application.routes.draw do
 
   resources :cookbooks, only: :update
   resources :recipes, path: 'r' do
+    patch :keep, on: :member
     resources :cooks, shallow: true
   end
 

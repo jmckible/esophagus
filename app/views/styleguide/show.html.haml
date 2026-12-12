@@ -49,8 +49,9 @@
       %span.chip Variant of Pizza
 
 %section.styleguide-index
-  %p.label Index rows: favorite (bold), plain, variants
+  %p.label Index rows: Trying, then sections with favorite (bold), plain, variants
   .index-columns
+    = render 'recipes/trying', trials: @trials
     - @samples.each_with_index do |recipe, i|
       %section.index-section{ class: Section.hue_class_for(i) }
         %h2.index-section-title
@@ -121,6 +122,23 @@
   %p.label Recipe in
   %p.recipe-source-host Milk Street Tuesday Nights
   %p.recipe-source-page.mono Page 18
+
+-# Trial panel, above the body of a recipe on trial. Static here: the real one
+-# keeps or discards the recipe it's on.
+%section.panel.trial-panel
+  .trial-panel-main
+    .trial-panel-source
+      %p.label Trying
+      = link_to 'smittenkitchen.com ↗', '#', class: 'trial-panel-host'
+    .trial-panel-actions
+      .trial-keep
+        %label.trial-keep-section
+          %span.label Keep in
+          %select.form-control
+            %option Uncategorized
+            %option Vegetables
+        = link_to 'Keep', '#', class: 'btn btn-ink'
+      = link_to 'Discard', '#', class: 'btn btn-danger'
 
 %section
   .alert Recipe updated

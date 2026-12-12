@@ -1,0 +1,14 @@
+-# locals: (recipe:)
+%section.panel.trial-panel
+  .trial-panel-main
+    .trial-panel-source
+      %p.label Trying
+      - if recipe.link.present?
+        = link_to "#{link_host(recipe.link)} ↗", recipe.link, class: 'trial-panel-host', target: '_blank', rel: 'noopener'
+    .trial-panel-actions
+      = form_with url: keep_recipe_path(recipe), method: :patch, class: 'trial-keep' do |f|
+        %label.trial-keep-section
+          %span.label Keep in
+          = f.collection_select :section_id, Current.cookbook.sections.by_position, :id, :name, { include_blank: 'Uncategorized' }, { class: 'form-control' }
+        = f.submit 'Keep', class: 'btn btn-ink'
+      = button_to 'Discard', recipe, method: :delete, class: 'btn btn-danger', data: { turbo_confirm: 'Discard this recipe and its cooks?' }

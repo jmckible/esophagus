@@ -44,10 +44,12 @@ export default class extends Controller {
         family.hidden = !familyHit
         sectionHit ||= familyHit
       })
-      section.hidden = !sectionHit
+      // A section can hold rows that aren't recipes (Trying's imports), so
+      // only a search hides a section without a match
+      section.hidden = Boolean(query) && !sectionHit
       any ||= sectionHit
     })
-    this.emptyTarget.hidden = any
+    this.emptyTarget.hidden = !query || any
     this.track()
   }
 

@@ -1,11 +1,14 @@
-# Read about fixtures at http://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
-
 one:
-  name: MyString
-  cookbook: 
+  name: Mains
+  cookbook: one
   position: 1
 
 two:
-  name: MyString
-  cookbook: 
+  name: Sides
+  cookbook: one
+  position: 2
+
+elsewhere:
+  name: Mains
+  cookbook: two
   position: 1

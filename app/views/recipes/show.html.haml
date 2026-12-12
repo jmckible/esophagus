@@ -23,6 +23,9 @@
         = render 'recipes/stats', recipe: @recipe
       = link_to 'Edit', [:edit, @recipe], class: 'text-link'
 
+  - if @recipe.trial?
+    = render 'recipes/trial_panel', recipe: @recipe
+
   - kind = recipe_body_kind(@recipe)
   - if @recipe.book && kind != :structured
     %section.panel.recipe-source

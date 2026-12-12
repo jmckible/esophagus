@@ -27,7 +27,7 @@ for id in "$@"; do
 
   payload=$(mktemp)
   bin/rails runner "
-    r = Recipe.find($id)
+    r = Recipe.kept.find($id)
     payload = { id: r.id, name: r.name, link: r.link, book: r.book&.name, book_page: r.book_page, instructions: r.instructions.body.to_html, edited_at: r.instructions.updated_at.iso8601 }
     if r.photo.attached?
       payload[:photo] = { filename: r.photo.filename.to_s, content_type: r.photo.content_type, checksum: r.photo.checksum, data: Base64.strict_encode64(r.photo.download) }

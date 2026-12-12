@@ -1,9 +1,17 @@
-# Read about fixtures at http://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
-
 one:
-  name: MyString
-  link: MyString
+  name: Pulled Pork
+  cookbook: one
+  section: one
+  link: https://example.com/pulled-pork
 
 two:
-  name: MyString
-  link: MyString
+  name: Tacos
+  cookbook: one
+  section: one
+  parent: one
+
+trial:
+  name: Shakshuka
+  cookbook: one
+  trial: true
+  link: https://www.example.com/shakshuka

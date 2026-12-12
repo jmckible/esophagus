@@ -10,8 +10,10 @@ class RecipesController < ApplicationController
       IndexSection.new("section-#{section.id}", section.name, Section.hue_class_for(i), section.recipes.select { it.parent_id.nil? }.sort_by(&:name))
     end
 
-    uncategorized = Current.cookbook.recipes.where(section: nil).bases_only.includes(:variants).abc.to_a
+    uncategorized = Current.cookbook.recipes.kept.where(section: nil).bases_only.includes(:variants).abc.to_a
     @sections << IndexSection.new('section-uncategorized', 'Uncategorized', Section.uncategorized_hue_class(Current.cookbook), uncategorized) if uncategorized.any?
+
+    @trials = Current.cookbook.recipes.trial.includes(:variants).abc.to_a
   end
 
   def show
@@ -41,6 +43,16 @@ class RecipesController < ApplicationController
       redirect_to @recipe, notice: 'Recipe updated'
     else
       render :edit, status: :unprocessable_content
+    end
+  end
+
+  def keep
+    recipe = Current.cookbook.recipes.find params[:id]
+    section = Current.cookbook.sections.find params[:section_id] if params[:section_id].present?
+    if recipe.keep(section)
+      redirect_to recipe, notice: "Kept in #{section&.name || 'Uncategorized'}", status: :see_other
+    else
+      redirect_to recipe, alert: recipe.errors.full_messages.to_sentence, status: :see_other
     end
   end
 
