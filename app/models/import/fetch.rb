@@ -73,9 +73,12 @@ class Import::Fetch
   end
 
   # Labels from <meta charset> and <meta http-equiv="content-type" content>,
-  # in document order, from the first 4 KB as browsers read them.
+  # in document order, from the first 4 KB, skipping comments and script and
+  # style text as a browser's prescan does.
   def self.meta_charsets(body)
-    body.byteslice(0, 4096).to_s.b.scan(/<meta\b[^>]*>/i).filter_map do |tag|
+    head = body.byteslice(0, 4096).to_s.b
+    head = head.gsub(/<!--.*?(?:-->|\z)/m, '').gsub(%r{<(script|style)\b[^>]*>.*?(?:</\1\s*>|\z)}im, '')
+    head.scan(/<meta\b[^>]*>/i).filter_map do |tag|
       attributes = tag.scan(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/).to_h { |name, *values| [name.downcase, values.compact.first] }
       attributes['charset'] || (parameters(attributes['content'])['charset'] if attributes['http-equiv'].to_s.casecmp?('content-type'))
     end
@@ -121,9 +124,10 @@ class Import::Fetch
   # included; the per-operation timeouts below only end a stall sooner. An
   # expiry unwinds through Net::HTTP#start, which closes the socket.
   #
-  # The real bound is TIMEOUT + READ, not TIMEOUT: when the deadline lands
-  # mid-chunk, Net::HTTPResponse#read_chunked reads the chunk's CRLF in an
-  # ensure, under the read timeout last set, which is never more than READ.
+  # The real bound is TIMEOUT + 2 × READ, not TIMEOUT: when the deadline
+  # lands mid-chunk, Net::HTTPResponse#read_chunked reads the chunk's CRLF in
+  # an ensure, and those two bytes can arrive in two reads, each waiting up
+  # to the read timeout last set, which is never more than READ.
   # One gap remains: if the deadline lands inside the TLS handshake,
   # Net::HTTP#connect's rescue doesn't see Timeout's internal exception and
   # the half-open socket, held only in a local there, is left for the

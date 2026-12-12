@@ -114,16 +114,56 @@ class Import::PageTest < ActiveSupport::TestCase
     assert_equal 'https://cdn.example.com/soup.jpg', absolute.image_url
   end
 
+  test 'inline style is read declaration by declaration' do
+    page = Import::Page.new(<<~HTML, url: 'https://example.com/')
+      <div style="display:none ! important">Account block</div>
+      <div style="COLOR: red; Display :  NONE">Shouted</div>
+      <div style="display: /* sneaky */ none">Commented</div>
+      <div style="visibility:hidden!IMPORTANT;">Invisible</div>
+      <div style="display: block; content: 'display:none'">Shown one</div>
+      <div style="visibility: visible">Shown two</div>
+    HTML
+    assert_equal "Shown one\n\nShown two", page.text
+    %w[Account Shouted Commented Invisible].each { assert_not_includes page.html, it }
+  end
+
+  test 'text in the stored recipe block is plain, and round-trips' do
+    original = Import::Page.new(<<~'HTML', url: 'https://example.com/')
+      <script type="application/ld+json">
+      {"@type":"Recipe","name":"Soup &amp; <em>Bread</em>",
+       "description":"See <a href=\"https://example.com/x?sig=secret\">the   method</a>.",
+       "recipeIngredient":["1 cup <b>lentils</b>", "<br>"],
+       "recipeInstructions":[{"@type":"HowToStep","text":"<p>Boil <a href='https://track.example.com/?u=42'>water</a>.</p>"}],
+       "recipeYield":"&lt;b&gt;4&lt;/b&gt; bowls"}
+      </script>
+    HTML
+    html = original.html
+    %w[sig=secret href track.example.com <em <b>].each { assert_not_includes html, it }
+    data = original.recipe_data
+    assert_equal 'Soup & Bread', data['name']
+    assert_equal 'See the method.', data['description']
+    assert_equal ['1 cup lentils'], data['recipeIngredient']
+    assert_equal [{ '@type' => 'HowToStep', 'text' => 'Boil water.' }], data['recipeInstructions']
+    assert_equal '< b>4< /b> bowls', data['recipeYield']
+
+    stored = Import::Page.new(html, url: original.url)
+    assert_equal html, stored.html
+    assert_equal data, stored.recipe_data
+    assert_equal original.text(:data), stored.text(:data)
+  end
+
   test 'markup inside a recipe string cannot swallow the stored page' do
     original = Import::Page.new(<<~HTML, url: 'https://example.com/')
-      <script type="application/ld+json">{"@type":"Recipe","name":"Trap <!--<script> & </script> >","description":"x"}</script>
+      <script type="application/ld+json">{"@type":"Recipe","name":"Trap <!--<script> & </script> >","description":"5 &lt; 6 &amp;&gt; <b>bold</b>"}</script>
       <h1>Visible title</h1><p>Visible step.</p>
     HTML
     stored = Import::Page.new(original.html, url: original.url)
     assert_equal "# Visible title\n\nVisible step.", original.text
     assert_equal original.text, stored.text
-    assert_equal 'Trap <!--<script> & </script> >', stored.recipe_data['name']
+    assert_equal original.recipe_data, stored.recipe_data
+    assert_equal '5 < 6 &> bold', stored.recipe_data['description']
     assert_not_includes original.html, '<!--'
+    assert_not_includes Nokogiri::HTML5(original.html).at('script').text, '<'
   end
 
   test 'hidden and editable content never reaches the text' do

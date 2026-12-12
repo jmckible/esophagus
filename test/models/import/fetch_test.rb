@@ -299,16 +299,34 @@ class Import::FetchTest < ActiveSupport::TestCase
     end
   end
 
-  test 'the per-read timeout stays short, so a stall mid-chunk ends near the deadline' do
-    stall = lambda do |socket|
-      socket.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1000\r\nabc")
-      socket.flush
+  test 'a deadline that lands mid-chunk is overrun by at most two reads' do
+    drip = lambda do |socket|
+      socket.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1000\r\n")
+      5.times do
+        socket.write('a')
+        socket.flush
+        sleep 0.1
+      end
       sleep 3
     end
-    serve('/stall' => stall)
+    serve('/stall' => drip)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     assert_raises(Import::Error) { QuickReadFetch.call(url('/stall')) }
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 0.8
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, QuickReadFetch::TIMEOUT + (2 * QuickReadFetch::READ)
+  end
+
+  test 'a commented-out or scripted meta charset is skipped' do
+    serve(
+      '/commented' => Server.respond('200 OK', '<!-- <meta charset="windows-1252"> --><meta charset="utf-8"><p>½ café</p>', 'Content-Type' => 'text/html'),
+      '/unclosed' => Server.respond('200 OK', '<!-- <meta charset="windows-1252"><p>½ café</p>', 'Content-Type' => 'text/html'),
+      '/scripted' => Server.respond('200 OK', %(<script>document.write('<meta charset="windows-1252">')</script><style>/* <meta charset="windows-1252"> */</style><p>½ café</p>), 'Content-Type' => 'text/html'),
+      '/real' => Server.respond('200 OK', %(<!-- note --><meta charset="windows-1252"><p>\xBD caf\xE9</p>).b, 'Content-Type' => 'text/html')
+    )
+    %w[/commented /unclosed /scripted /real].each do |path|
+      body = LocalFetch.call(url(path)).first
+      assert_includes body, '<p>½ café</p>', path
+      assert_not_includes body, 'Â', path
+    end
   end
 
   test 'ports outside 1 to 65535 are refused, on redirects too' do

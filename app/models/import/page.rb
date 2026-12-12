@@ -12,7 +12,7 @@ class Import::Page
   DROPPED    = %w[applet area audio base canvas datalist embed frame frameset iframe img input link map math noscript object optgroup option output param picture select source style svg template textarea track video].to_set.freeze
   FIELDS     = %w[name description recipeYield prepTime cookTime totalTime recipeIngredient recipeInstructions].freeze
   HEADINGS   = %w[h1 h2 h3 h4 h5 h6].freeze
-  HIDDEN     = /(?:\A|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|\z)/i
+  HIDDEN     = [%w[display none], %w[visibility hidden]].freeze
   IMAGE_META = %w[og:image].freeze
   KEPT       = %w[
     a abbr article aside b blockquote body br caption cite code dd del details dfn div dl dt em figcaption figure footer
@@ -129,7 +129,7 @@ class Import::Page
   end
 
   def hidden?(node)
-    node.key?('hidden') || node['aria-hidden'].to_s.strip.casecmp?('true') || HIDDEN.match?(node['style'].to_s) ||
+    node.key?('hidden') || node['aria-hidden'].to_s.strip.casecmp?('true') || style_hides?(node['style']) ||
       (node.key?('contenteditable') && !node['contenteditable'].to_s.strip.casecmp?('false'))
   end
 
@@ -173,8 +173,22 @@ class Import::Page
 
   def pasted? = source == 'text'
 
+  # A string reduced to plain text: tags and their attributes gone, entities
+  # decoded, whitespace squished. Anything left that would read as markup
+  # again ("<b" or "&amp" spelled out in the text) is split with a space, so
+  # cleaning a cleaned block changes nothing.
+  def plain(value)
+    case value
+    when String then strip_tags(value).squish.gsub(/<(?=[a-zA-Z!\/?])/, '< ').gsub(/&(?=[#a-zA-Z])/, '& ')
+    when Array  then value.map { plain(it) }.compact_blank
+    when Hash   then value.transform_values { plain(it) }.compact_blank
+    else value
+    end
+  end
+
+  # The fields recipe_data reads, in plain text, plus the one image URL kept.
   def rebuilt(recipe)
-    data = recipe.slice(*FIELDS).compact_blank
+    data = plain(recipe.slice(*FIELDS)).compact_blank
     data['recipeInstructions'] = steps(data['recipeInstructions']) if data['recipeInstructions']
     image = absolute(image_from(recipe['image']))
     { '@type' => 'Recipe', **data, 'image' => image }.compact
@@ -223,6 +237,15 @@ class Import::Page
     when Array  then instructions.map { steps(it) }
     when Hash   then instructions.slice(*STEP).transform_values { steps(it) }
     else instructions
+    end
+  end
+
+  # Inline CSS that hides the element, read declaration by declaration with
+  # comments, case, spacing and !important set aside.
+  def style_hides?(style)
+    style.to_s.gsub(%r{/\*.*?(?:\*/|\z)}m, '').split(';').any? do |declaration|
+      property, value = declaration.split(':', 2).map { it.to_s.downcase.gsub(/\s+/, ' ').strip }
+      HIDDEN.include?([property, value.to_s.sub(/!\s*important\z/, '').strip])
     end
   end
 
