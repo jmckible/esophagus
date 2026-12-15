@@ -5,4 +5,7 @@ environments:
 
 gates: [ signoff ]
 
+# A landing into main is deployed by the pass that landed it (vocalvideo/cue#84).
+deploy: { production: bin/deploy }
+
 sessions: [ build, build-item, finish, read, task ]

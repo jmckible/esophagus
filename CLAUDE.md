@@ -101,4 +101,4 @@ Production is https://es.ophag.us, served via kamal-proxy behind a Cloudflare Tu
 
 - Kamal builds from the committed HEAD, so commit before deploying. Uncommitted changes aren't included.
 - `bin/docker-entrypoint` runs `db:prepare` on boot, so migrations apply on deploy.
-- Pushing to GitHub does not deploy. Deploy with `bin/deploy`. `bin/ci` runs rubocop, haml-lint and the tests here, and posts the `signoff` status Cue lands a PR on.
+- Pushing to GitHub does not deploy. Deploy with `bin/deploy`. A PR the line lands is deployed by the landing pass that landed it (`.cue.yml`'s `deploy:`). `bin/ci` runs rubocop, haml-lint and the tests here, and posts the `signoff` status Cue lands a PR on.

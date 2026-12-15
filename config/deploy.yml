@@ -38,3 +38,6 @@ builder:
 
 ssh:
   user: jmckible
+  # An unattended deploy has no unlocked ssh agent to ask, so the key is named.
+  keys_only: true
+  keys: [ "~/.ssh/kamal_deploy" ]
