@@ -5,6 +5,9 @@ environments:
 
 gates: [ signoff ]
 
+# bin/ci needs its gems to boot, so a dependency update main has just taken is installed first.
+prepare: { land: "bundle check || bundle install" }
+
 # A landing into main is deployed by the pass that landed it (vocalvideo/cue#84).
 deploy: { production: bin/deploy }
 
