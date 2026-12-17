@@ -102,7 +102,8 @@ module ImportEval
         Import::Format.call(huge, cookbook:, variant: :page)
         'accepted'
       rescue Import::Error => e
-        e.message
+        # The size counts the prompt, which every variant changes; the refusal is the behaviour
+        e.message.sub(/[\d,]+ characters/, 'N characters')
       ensure
         Thread.current[:eval_reply] = nil
       end)

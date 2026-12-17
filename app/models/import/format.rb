@@ -13,13 +13,14 @@ class Import::Format
     - Keep every ingredient with its amount, and every temperature, time and doneness cue the source gives.
     - Never invent. When the source doesn't give an amount, time or temperature, leave it unstated rather than guess. Where the format needs a guess, such as a duration chip for a step the source doesn't time, make it and list it in changes.
     - Abbreviating units, putting grams first when the source gives grams, Unicode fractions and the house voice are expected and needn't be listed. Convert units only when the source gives both; don't work out weights it doesn't give. Merging or splitting steps, moving an ingredient between groups, any unit conversion, and dropping anything besides the headnote and the site's chatter are changes: list each one.
-    - Comments and reviews are other readers'. Don't fold their substitutions or fixes into the recipe.
+    - The comments section isn't the recipe, and that includes the author's own replies there. Take no amount, substitution, fix, doneness cue or tip from it, for the steps or for Notes.
+    - When the source divides one amount across uses ("4 tablespoons oil, divided"), list each use with the amount its step gives, and whatever the steps don't account for with the last use, as "remaining 2 T oil". In the steps, give a use an amount only where the source does; don't work out a share for it.
     - The page may show more than one recipe: related posts, a sidebar, a roundup. Rewrite the one the page is about.
     - When the schema.org recipe block and the page text disagree, follow the page text, which is what the author shows readers, and list the disagreement in changes.
 
     When there is no complete recipe to rewrite (a captcha or browser check, a home page, a list of links to recipes, a paywall that cuts the recipe off, a video with no written recipe), set recipe_found to false and say why in problem. Don't rewrite part of a recipe.
 
-    Write the instructions with only these tags: h2, ul, ol, li, strong, code, p. No attributes and no links; anything else is stripped before it's saved. Use Notes only for what the source says that belongs in no step: make-ahead, storage, the author's own substitutions.
+    Write the instructions with only these tags: h2, ul, ol, li, strong, code, p. No attributes and no links; anything else is stripped before it's saved. Use Notes only for what the source says that belongs in no step: make-ahead, storage, the author's own substitutions. Notes are p paragraphs, never a list: a ul there fails the import. Write a note as an instruction ("Butter works in place of the mayonnaise"), not as a report of what the author does or prefers.
 
     The format document below was written for the cookbook's owner and for Claude editing recipes in the app. Two of its parts don't apply here: a source page holds none of Jordan's notes, so "Jordan's changes win" has nothing to act on; and links, books, photos and production are handled outside this call.
   TEXT
