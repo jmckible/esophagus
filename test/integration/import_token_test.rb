@@ -95,6 +95,21 @@ class ImportTokenTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test 'no token and no session is a 401 for JSON, and a redirect to log in for a form' do
+    with_forgery_protection do
+      shortcut({ url: 'https://example.com/soup' }, headers: {})
+      assert_response :unauthorized
+      assert_equal 'Bearer', response.headers['WWW-Authenticate']
+
+      post imports_path, params: { url: 'https://example.com/soup' }.to_json, headers: { 'Content-Type' => 'application/json', 'Accept' => '*/*' }
+      assert_response :unauthorized
+
+      post imports_path, params: { import: { url: 'https://example.com/soup' } }
+      assert_redirected_to login_url
+    end
+    assert_not Import.exists?(url: 'https://example.com/soup')
+  end
+
   test 'a bearer header on any other action is a 401, even with a valid token and cookie' do
     log_in
     get root_path, headers: bearer
