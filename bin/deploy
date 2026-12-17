@@ -1,7 +1,10 @@
 #!/bin/bash
 set -e
 
-git push origin main
+# A landing pass runs this from a worktree at origin/main, where `main` is the shared checkout's own,
+# so it is pushed only where HEAD isn't on GitHub yet.
+git fetch -q origin main
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || git push origin main
 
 # Cue reads production from the newest GitHub deployment whose ref is "main" (.cue.yml), and GitHub
 # records main's head as what deployed, so HEAD has to be that commit.
