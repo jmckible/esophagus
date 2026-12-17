@@ -3,10 +3,10 @@ module Authentication
 
   included do
     class_attribute :import_token_actions, default: []
-    # Ahead of the CSRF check, so a bearer header on an action that doesn't
-    # take one is a 401 whatever else the request carries
+    # Both ahead of the CSRF check, which would otherwise answer a signed-out
+    # request with a 422 before either could say it needs signing in
     prepend_before_action :authenticate_by_token, if: :bearer_request?
-    before_action :authenticate, unless: :bearer_request?
+    prepend_before_action :authenticate, unless: :bearer_request?
   end
 
   class_methods do
@@ -25,6 +25,8 @@ module Authentication
   def authenticate
     if user = User.find_by(id: cookies.encrypted[:user_id])
       Current.user = user
+    elsif json_request?
+      unauthorized
     else
       redirect_to login_url
     end
@@ -40,8 +42,7 @@ module Authentication
     if user
       Current.user = user
     else
-      response.headers['WWW-Authenticate'] = 'Bearer'
-      head :unauthorized
+      unauthorized
     end
   end
 
@@ -53,8 +54,18 @@ module Authentication
     bearer_request? && import_token_actions.include?(action_name)
   end
 
+  # By the body as well as Accept: a Shortcut sends JSON and may accept */*
+  def json_request?
+    request.format.json? || request.media_type == Mime[:json].to_s
+  end
+
   def token_authenticated?
     bearer_request? && Current.user.present?
+  end
+
+  def unauthorized
+    response.headers['WWW-Authenticate'] = 'Bearer'
+    head :unauthorized
   end
 
 end
