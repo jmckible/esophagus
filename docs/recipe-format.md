@@ -30,7 +30,7 @@ Leave these unstructured on purpose:
 <p>Jordan's notes that don't belong in a step.</p>
 ```
 
-- **One top-level `ul`, one `ol`.** The desktop grid puts the first `ol` beside the ingredients; a second list breaks the layout. Group ingredients with a nested `ul` inside one list, never a run of separate lists.
+- **One top-level `ul`, one `ol`.** The desktop grid puts the first `ol` beside the ingredients; a second list breaks the layout. Group ingredients with a nested `ul` inside one list, never a run of separate lists. Notes are paragraphs, not a list.
 - No `div`, `br`, or empty elements; no step numbers in the text.
 
 Reference recipes: Pulled Pork (`/r/8`, long and timed), Biang Biang Noodles (`/r/392`, make-ahead with prep during a rest), American Chop Suey (`/r/6`, prep-heavy). `/styleguide` shows the markup rendered.
@@ -38,6 +38,7 @@ Reference recipes: Pulled Pork (`/r/8`, long and timed), Biang Biang Noodles (`/
 ## The ingredient list is the mise
 
 - Group ingredients by the moment they go in: one group, one bowl, in order of use. Name groups by role (Aromatics, Spices, Sauce, Dough, Finish, Serve). Things measured together share a group; an ingredient split across moments appears in each.
+- Split a group when the steps add its parts at different moments: onion first and garlic 3 minutes later are two groups, and a component built in stages (a pastry cream's milk, yolks, then butter) is a group per stage.
 - A one-bowl recipe can use a flat `ul` with no groups.
 - The list is the check before you start: shopping, pantry, how many bowls.
 
@@ -45,8 +46,10 @@ Reference recipes: Pulled Pork (`/r/8`, long and timed), Biang Biang Noodles (`/
 
 On a phone the ingredient list scrolls away, and the directions are what you read at the stove.
 
-- Prep steps lead with the group in bold and carry the quantities: `<strong>Sauce:</strong> whisk 60 g soy, 20 g oyster sauce…`.
-- Once the heat is on, steps name groups ("add the aromatics") and give amounts only for things measured on the spot (oil, butter, meat from the pack).
+- Prep steps lead with the group in bold and carry the quantities: `<strong>Sauce:</strong> whisk 60 g soy, 20 g oyster sauce…`. The name is the ingredient list's, and it opens the step, after any chip, even when the step also heats the oven or runs the mixer.
+- A step that preps several groups gives each its own bold name. "Prep:" isn't a group.
+- Once the heat is on, steps name the groups a prep step has already measured ("add the aromatics"). Anything no prep step measured gets its amount where it goes in: oil, butter, meat from the pack, "add 2 cans chickpeas", "scatter on 3 c berries".
+- Counts are quantities: 3 cloves garlic, 1 onion, 2 eggs, 12 tortillas. So are the amounts of things added at the end or at the table.
 - Background work leads ("Start first: soak the noodles").
 
 ## Timing chips
@@ -64,14 +67,15 @@ A step that takes clock time opens with its duration in inline code (Lexxy's Cod
 | none | happens alongside the previous timed step | that step's time |
 
 - Chipped durations should add up to the real total, including passive time: preheating, simmering, resting.
-- Put prep that fits inside a wait right after the wait's step, without a chip ("Sauce: while the dough rests…").
+- Prep that takes its own time carries its duration like any other step, an estimate when nothing gives one.
+- Put prep that fits inside a wait right after the wait's step, without a chip ("Sauce: while the dough rests…"). The timeline adds chips end to end, so a chip there would count the time twice.
 - Steps that land before the ready day show it: "Day before, 1:30 AM", "Start 2 days before at 11:30 PM".
 - Make-ahead ranges ("rest 1 hour or up to 3 days") are text. The timeline plans the minimum.
 - Recipes without chips are unchanged; don't chip trivial steps.
 
 ## Units and voice
 
-- T, t, c, lb, oz, g; ° without F ("375°"); Unicode fractions (½ ¼ ¾ ⅓ ⅔ ⅛).
+- T, t, c, lb, oz, g; ° without F ("375°"); Unicode fractions (½ ¼ ¾ ⅓ ⅔ ⅛). Drop milliliters given beside one of these.
 - Baking: grams first. Cooking: volume first.
 - Terse imperative. Cut headnotes and source chatter; keep doneness cues ("until it collapses and yields easily to a fork").
 - No yield or time metadata lines; a closing `<p>` can say "A full batch is 3–4 portions."
