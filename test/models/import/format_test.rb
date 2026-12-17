@@ -62,6 +62,14 @@ class Import::FormatTest < ActiveSupport::TestCase
     assert_equal 1, calls.size
   end
 
+  test 'a problem noted beside a found recipe leads the changes' do
+    result, = format_with(reply(problem: '  The oven   temperature is unclear. '))
+
+    assert result.ok?
+    assert_nil result.problem
+    assert_equal ['The oven temperature is unclear.', 'Converted cups to c'], result.changes
+  end
+
   test 'source ingredients come from the model when the page has no block' do
     result, = format_with(reply, page: page('<article><h1>Soup</h1><ul><li>1 cup lentils</li></ul></article>'))
     assert_equal ['from the model'], result.source_ingredients

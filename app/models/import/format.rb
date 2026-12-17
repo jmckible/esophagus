@@ -61,7 +61,7 @@ class Import::Format
 
     result(problem:, recipe_found: true, name:, instructions:,
       section: cookbook.sections.find_by(id: output['section_id']),
-      changes: Array(output['changes']).map { it.to_s.squish }.compact_blank,
+      changes: [output['problem'], *Array(output['changes'])].map { it.to_s.squish }.compact_blank,
       source_ingredients: block_ingredients.presence || Array(output['source_ingredients']).map { it.to_s.squish }.compact_blank)
   end
 
