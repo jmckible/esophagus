@@ -16,7 +16,11 @@ Where the build departed from the plan below, after Codex reviews of each piece:
 - **`TimingChip`** ports the timeline's chip grammar to Ruby, and the timeline was made as strict: a chip must be wholly a duration. Steps before the first timed step take the start time.
 - **`quantity_recall`** matches by ingredient and unit and consumes each amount once. It is an eval metric only; nothing on the trial page uses it yet.
 - **The eval** has 32 cases, a run identity (prompt, schema, model, effort, input, grader), a fixed case grid where a failure scores zero, and `usable_import` beside the planned metrics. The judge's reading of four format rules is recorded in `cases.md` pending the owner.
-- **Not yet done:** the owner's two sign-offs and every sweep; a live Anthropic API call; the Shortcut on a phone; production.
+- **The sweeps** (2026-12-12, 32 cases, two runs each, on the subscription) kept what shipped: whole-page input and Opus 5.5 at medium effort. The recipe block alone drops notes that live outside it and can't report that; article-only is a coin toss with the whole page. Opus at low effort, Sonnet 5.5 and Haiku 5.5 all lose house format (mise, quantities in steps) by more than run-to-run noise, and Sonnet invents amounts.
+- **The prompt pass** (2026-12-17, issue #8, run `v7`) fixed what the sweeps left open. The format document had allowed a step to name an ingredient without its amount, and an example recipe did so. On the 23 recipe cases, against the baseline's outputs re-graded the same day: quantities in steps .22 to .98, mise .43 to .72, timing .80 to .98, no fidelity failures. Groups out of order of use are most of what's left of mise.
+- **The judge drifts.** The same model and prompt graded the same baseline outputs lower five days later (mise .72, then .43), so a comparison across days needs the older outputs re-graded.
+- **In production** since 2026-12-12. The first API call found a schema the CLI had accepted and the API refuses (an `enum` beside a list of types), so a schema change is checked against the API, not only the CLI.
+- **Not yet done:** an import through the browser in production; the Shortcut on a phone; the eval's API arm, which Jordan declined.
 
 ## Decisions
 
@@ -182,7 +186,7 @@ end
     --output-format json --system-prompt SYSTEM --json-schema SCHEMA
   ```
 - None of tumblepop's routes table, Codex adapter, tool loop or budget tracking comes across. Token counts land on the `Import` row.
-- **Key:** production reads `ANTHROPIC_API_KEY`, the key tumblepop uses. It goes in the main checkout's git-ignored `.env`, `.kamal/secrets` greps it from there, and `config/deploy.yml` lists it under `env.secret`.
+- **Key:** production reads `ANTHROPIC_API_KEY`, the key tumblepop uses. It sits in the main checkout's git-ignored `.env` as `ANTHROPIC_API_KEY_PRODUCTION`, tumblepop's name for it, `.kamal/secrets` greps it from there, and `config/deploy.yml` lists it under `env.secret`.
 
 ## Import
 

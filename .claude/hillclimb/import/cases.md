@@ -17,7 +17,7 @@ Four rulings on how docs/recipe-format.md reads, made by the eval's lead and acc
 
 1. Mise groups are named for the vessel (Pot, Pan, Bowl) or, for a group of one ingredient, for that ingredient.
 2. quantities_in_steps is n/a only when the recipe measures nothing at all.
-3. Prep that fits inside a timed wait (slicing while dough rests) gets no chip of its own.
+3. Prep that fits inside a timed wait (slicing while dough rests) gets no chip of its own; prep that takes its own time outside a wait does (decided 2026-12-12).
 4. A metric amount dropped because it duplicated a US amount needn't be reported in the changes.
 
 | id | kind | host | tags | block | expected section | body size |
