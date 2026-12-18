@@ -7,8 +7,14 @@
 #     [--input page|article|data] [--model ID] [--effort LEVEL] [--cases id,id] [--concurrency 3]
 #     [--timeout-s 1200] [--no-judge] [--against VARIANT] [--cross-backend] [--summarize] [--approve-harness]
 #     [--null | --constant | --oracle]   no model calls; write to _sanity/<mode>/
+#     --budget USD   required for a run that calls a model
 #
 # --approve-harness is the owner's: it records the digest the gate checks.
+# --budget is the owner's too: a run that calls a model prints its estimated
+# cost and is refused without it, or when the estimate is over it. Ask for a
+# number before each run, not once for a series: tuning invites another
+# variant after every result, and the judge's calls cost several times the
+# Format calls they grade.
 #
 # Exit status, from the whole planned grid once the run ends: 0 every cell
 # completed; 3 finished, with cells whose Format call failed (scored as
@@ -19,7 +25,7 @@ require 'digest'
 
 HARNESS_DIR = File.expand_path(__dir__)
 FLOW_DIR    = File.expand_path('..', HARNESS_DIR)
-%w[cases checks cookbook judge probes stats].each { require File.join(HARNESS_DIR, it) }
+%w[budget cases checks cookbook judge probes stats].each { require File.join(HARNESS_DIR, it) }
 
 ARGV_ORIGINAL = ARGV.dup
 opts = { variant: 'baseline', reps: 2, concurrency: 3, timeout: 1200, judge: true, input: 'page',
@@ -41,6 +47,7 @@ OptionParser.new do |o|
   o.on('--constant', 'The same well-formed recipe for every case, no model call') { opts[:mode] = 'constant' }
   o.on('--oracle', "The owner's own rewrite for every formatted case, no model call") { opts[:mode] = 'oracle' }
   o.on('--approve-harness') { opts[:approve] = true }
+  o.on('--budget USD', Float, 'Most the run may cost, API-equivalent dollars') { opts[:budget] = it }
   o.on('--worker I/N') { opts[:worker] = it.split('/').map(&:to_i) }
 end.parse!(ARGV.reject { it == '--' })
 
@@ -51,6 +58,28 @@ opts[:judge] = false unless opts[:mode] == 'model'
 SYNTHETIC = opts[:mode] != 'model'
 OUT_DIR   = SYNTHETIC ? File.join(FLOW_DIR, '_sanity', opts[:mode]) : File.join(FLOW_DIR, opts[:variant])
 LABEL     = SYNTHETIC ? "_sanity/#{opts[:mode]}" : opts[:variant]
+
+cases = ImportEval::CASES
+cases = cases.select { opts[:cases].include?(it[:id]) } if opts[:cases]
+abort "No such cases: #{(opts[:cases] - cases.map { it[:id] }).join(', ')}" if opts[:cases] && cases.size != opts[:cases].size
+if opts[:mode] == 'oracle'
+  skipped = cases.select { it[:kind] == 'unformatted' }
+  puts "oracle: no owner rewrite for #{skipped.map { it[:id] }.join(', ')}; skipped" if skipped.any? && !opts[:worker]
+  cases -= skipped
+end
+abort 'Nothing to run: --reps must be at least 1.' if opts[:reps] < 1
+abort 'Nothing to run: no cases selected.' if cases.empty?
+
+# --- budget -------------------------------------------------------------------------------------
+# Before the gate, so the cost shows while a changed harness waits for approval.
+if !SYNTHETIC && !opts[:summarize] && !opts[:worker]
+  planned  = cases.product((0...opts[:reps]).to_a).map { |kase, rep| [kase[:id], rep] }
+  resumed  = File.exist?(File.join(OUT_DIR, 'run.json')) ? JSON.parse(File.read(File.join(OUT_DIR, 'run.json')))['grid'].to_a : []
+  estimate = ImportEval::Budget.estimate(FLOW_DIR, OUT_DIR, (resumed + planned).uniq, model: opts[:model], effort: opts[:effort], judge: opts[:judge])
+  puts "#{LABEL} estimate: #{estimate} (API-equivalent, from the runs on disk)"
+  abort 'Refused: a run that calls a model needs --budget USD, and the number is the owner\'s to give.' unless opts[:budget]
+  abort "Refused: the estimate is over the --budget of $#{opts[:budget]}." if estimate.total > opts[:budget]
+end
 
 # --- harness integrity gate --------------------------------------------------------------------
 # The digest covers this runner, _state.json, every file its harness_paths
@@ -157,16 +186,6 @@ def request_sha(request) = sha(JSON.generate(request.values_at('system', 'prompt
 # (system prompt, user prompt and schema as Format renders them for that
 # page), whose hash is stamped beside it. Nothing made under another digest
 # or request is resumed, reused or summarised.
-cases = ImportEval::CASES
-cases = cases.select { opts[:cases].include?(it[:id]) } if opts[:cases]
-abort "No such cases: #{(opts[:cases] - cases.map { it[:id] }).join(', ')}" if opts[:cases] && cases.size != opts[:cases].size
-if opts[:mode] == 'oracle'
-  skipped = cases.select { it[:kind] == 'unformatted' }
-  puts "oracle: no owner rewrite for #{skipped.map { it[:id] }.join(', ')}; skipped" if skipped.any? && !opts[:worker]
-  cases -= skipped
-end
-abort 'Nothing to run: --reps must be at least 1.' if opts[:reps] < 1
-abort 'Nothing to run: no cases selected.' if cases.empty?
 
 ImportEval::Cookbook.connect!
 backend  = SYNTHETIC ? 'none' : Claude.backend.name
