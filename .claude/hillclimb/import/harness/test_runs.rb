@@ -6,7 +6,7 @@
 #   bin/rails runner .claude/hillclimb/import/harness/test_runs.rb
 require 'minitest/autorun'
 require 'tmpdir'
-%w[cases checks cookbook judge stats].each { require_relative it }
+%w[budget cases checks cookbook judge stats].each { require_relative it }
 
 class ImportEvalRunsTest < Minitest::Test
   S        = ImportEval::Stats
@@ -163,5 +163,57 @@ class ImportEvalRunsTest < Minitest::Test
     File.write File.join(dir, 'judge', "#{CASES.first}_rep0.json"), { digest: S.digest(IDENTITY), prompt:, verdicts: }.to_json
     missing, checked, = S.citations(dir)
     assert_equal [3, 6], [missing, checked]
+  end
+end
+
+class ImportEvalBudgetTest < Minitest::Test
+  B = ImportEval::Budget
+
+  def setup = (@root = Dir.mktmpdir('import-eval-budget-'))
+  def teardown = (FileUtils.rm_rf(@root) if @root)
+
+  def run_dir(name, rows)
+    dir = File.join(@root, name)
+    FileUtils.mkdir_p [File.join(dir, 'outputs'), File.join(dir, 'judge')]
+    File.write File.join(dir, 'results.jsonl'), rows.map { |id, rep, model, format, judge|
+      { prompt_id: id, rep:, model:, meta: { effort: 'medium', cli_cost_usd: format, judge_cost_usd: judge }.compact }.to_json
+    }.join("\n") + "\n"
+    dir
+  end
+
+  def test_each_case_costs_what_it_cost_before
+    run_dir('v1', [['a', 0, 'm', 0.1, 0.3], ['a', 1, 'm', 0.3, 0.5], ['b', 0, 'm', 1.0, 2.0]])
+    estimate = B.estimate(@root, File.join(@root, 'v2'), [['a', 0], ['b', 0]], model: 'm', effort: 'medium', judge: true)
+    assert_in_delta 1.2, estimate.format_usd
+    assert_in_delta 2.4, estimate.judge_usd
+    assert_equal [2, 2], [estimate.format_calls, estimate.judge_calls]
+  end
+
+  def test_only_the_last_row_of_a_cell_counts
+    run_dir('v1', [['a', 0, 'm', 0.2, nil], ['a', 0, 'm', 0.2, 0.6]])
+    estimate = B.estimate(@root, File.join(@root, 'v2'), [['a', 0]], model: 'm', effort: 'medium', judge: true)
+    assert_in_delta 0.8, estimate.total
+  end
+
+  def test_a_new_case_costs_the_mean_and_another_model_is_ignored
+    run_dir('v1', [['a', 0, 'm', 0.2, 0.4], ['b', 0, 'm', 0.4, 0.8], ['c', 0, 'other', 9.0, 0.6]])
+    estimate = B.estimate(@root, File.join(@root, 'v2'), [['new', 0]], model: 'm', effort: 'medium', judge: true)
+    assert_in_delta 0.3, estimate.format_usd
+    assert_in_delta 0.6, estimate.judge_usd
+  end
+
+  def test_with_no_history_the_fallback_applies
+    estimate = B.estimate(@root, File.join(@root, 'v1'), [['a', 0]], model: 'm', effort: 'medium', judge: true)
+    assert_in_delta B::FALLBACK.values.sum, estimate.total
+  end
+
+  def test_stored_outputs_and_verdicts_cost_nothing_and_no_judge_skips_it
+    dir = run_dir('v1', [['a', 0, 'm', 0.2, 0.4]])
+    File.write File.join(dir, 'outputs', 'a_rep0.json'), '{}'
+    resumed = B.estimate(@root, dir, [['a', 0], ['a', 1]], model: 'm', effort: 'medium', judge: true)
+    assert_equal [1, 2], [resumed.format_calls, resumed.judge_calls]
+    File.write File.join(dir, 'judge', 'a_rep0.json'), '{}'
+    unjudged = B.estimate(@root, dir, [['a', 0], ['a', 1]], model: 'm', effort: 'medium', judge: false)
+    assert_equal [1, 0, 0], [unjudged.format_calls, unjudged.judge_calls, unjudged.judge_usd]
   end
 end
