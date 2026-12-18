@@ -40,12 +40,14 @@ out << '- How quantity recall reads: each source ingredient line is matched to o
 out << '- A Format call that never answers is scored as a fail on the metrics its case has (mise, quantities in steps and timing only where a judged cell of ' \
        'the case found them applicable), with serving reliability reported beside it. A harness error or judging still outstanding is reported, never scored.'
 out << ''
-out << "Four rulings on how docs/recipe-format.md reads, made by the eval's lead and accepted by Jordan:"
+out << "Five rulings on how docs/recipe-format.md reads, made by the eval's lead and accepted by Jordan, or by Jordan:"
 out << ''
 out << '1. Mise groups are named for the vessel (Pot, Pan, Bowl) or, for a group of one ingredient, for that ingredient.'
 out << "2. quantities_in_steps is n/a only when the recipe measures nothing at all."
 out << '3. Prep that fits inside a timed wait (slicing while dough rests) gets no chip of its own; prep that takes its own time outside a wait does (decided 2026-12-12).'
 out << '4. A metric amount dropped because it duplicated a US amount needn\'t be reported in the changes.'
+out << '5. Mise groups run in prep order, as American Chop Suey does: the order of the prep steps that measure them, with a group no prep step measures ' \
+       'where the steps add it. A garnish chopped at the start stays where it is prepped (Jordan, 2026-12-17; the judge had been failing that as out of the order of use).'
 out << ''
 out << '| id | kind | host | tags | block | expected section | body size |'
 out << '|---|---|---|---|---|---|---|'

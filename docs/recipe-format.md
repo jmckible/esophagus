@@ -37,7 +37,7 @@ Reference recipes: Pulled Pork (`/r/8`, long and timed), Biang Biang Noodles (`/
 
 ## The ingredient list is the mise
 
-- Group ingredients by the moment they go in: one group, one bowl, in order of use. Name groups by role (Aromatics, Spices, Sauce, Dough, Finish, Serve). Things measured together share a group; an ingredient split across moments appears in each.
+- Group ingredients by the moment they go in: one group, one bowl. List the groups in prep order: the groups a prep step measures, in the order of those steps, with a group no prep step measures (the pan's fat, meat from the pack) where the steps add it. American Chop Suey lists Blended tomatoes second because it's blended second, and Pan just before the Aromatics that cook in it. Name groups by role (Aromatics, Spices, Sauce, Dough, Finish, Serve). Things measured together share a group; an ingredient split across moments appears in each.
 - Split a group when the steps add its parts at different moments: onion first and garlic 3 minutes later are two groups, and a component built in stages (a pastry cream's milk, yolks, then butter) is a group per stage.
 - A one-bowl recipe can use a flat `ul` with no groups.
 - The list is the check before you start: shopping, pantry, how many bowls.
