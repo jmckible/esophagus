@@ -14,7 +14,7 @@ class ImportsController < ApplicationController
   def create
     return create_from_shortcut if token_authenticated?
 
-    @import = Import.start(Current.cookbook, url: params.dig(:import, :url))
+    @import = Import.start(Current.cookbook, url: params.dig(:import, :url), body: params.dig(:import, :body).presence)
     if @import.errors.any?
       @recipe = Recipe.new
       render 'recipes/new', status: :unprocessable_content

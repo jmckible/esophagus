@@ -1,7 +1,8 @@
 -# locals: (import:, token:)
 -# The way in from a link, at the top of the new-recipe page, with the
--# share-sheet setup tucked under it
-= form_with model: import, url: imports_path, method: :post, class: 'panel' do |f|
+-# share-sheet setup tucked under it. Multipart, so a large pasted page stays
+-# under Rack's limit for encoded forms.
+= form_with model: import, url: imports_path, method: :post, multipart: true, class: 'panel' do |f|
   .panel-header
     %h2.panel-title= f.label :url, 'From a link'
   .panel-body
@@ -11,5 +12,8 @@
       .form-group
         = f.url_field :url, class: 'form-control', placeholder: 'https://', required: true, autocomplete: 'off'
       = f.submit 'Import', class: 'btn btn-ink'
-    .form-help Fetches the page and writes the recipe up in the house format, to try before it joins a section.
+    .form-group.import-paste-field
+      = f.label :body, 'Page text, if the link won\'t fetch', class: 'form-label'
+      = f.text_area :body, rows: 3, class: 'form-control'
+    .form-help Fetches the page and writes the recipe up in the house format, to try before it joins a section. Pages that only show in a browser, like Claude artifacts, need their text pasted with the link.
     = render 'imports/shortcut', token:

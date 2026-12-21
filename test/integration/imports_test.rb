@@ -30,6 +30,26 @@ class ImportsTest < ActionDispatch::IntegrationTest
     assert_redirected_to import_path(created)
   end
 
+  test 'create takes pasted text with the link' do
+    assert_enqueued_jobs 1, only: ImportJob do
+      post imports_path, params: { import: { url: 'https://claude.ai/artifact/abc', body: 'Soup. Simmer 1 cup lentils 20 minutes.' } }
+    end
+    created = cookbooks(:one).imports.find_by!(url: 'https://claude.ai/artifact/abc')
+    assert_equal ['Soup. Simmer 1 cup lentils 20 minutes.', 'text'], [created.body, created.source]
+  end
+
+  test 'create with pasted text restarts a failed fetch of the same link' do
+    import(state: 'failed')
+    post imports_path, params: { import: { url: import.url, body: 'Soup. Simmer 1 cup lentils 20 minutes.' } }
+    assert_redirected_to import_path(import)
+    assert_equal ['Soup. Simmer 1 cup lentils 20 minutes.', 'text', 1], import.reload.values_at(:body, :source, :attempt)
+  end
+
+  test 'the link form is multipart' do
+    get new_recipe_path
+    assert_select 'form[action=?][enctype=?] textarea[name=?]', imports_path, 'multipart/form-data', 'import[body]'
+  end
+
   test 'create shows what is wrong with the link' do
     post imports_path, params: { import: { url: 'not a link' } }
     assert_response :unprocessable_content
