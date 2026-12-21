@@ -6,11 +6,11 @@ Personal recipe management app. Rails 8.1 on Ruby 4.0, SQLite, Haml, Turbo 8 wit
 
 ```bash
 bin/dev                  # Dev server by hand, on port 3021; pitchfork serves it at http://esophagus.localhost:8088
-bin/rails test           # Model tests only; thin coverage, so also check pages in the running app
+bin/rails test           # Model tests, plus request tests for imports and trials; thin elsewhere, so also check pages in the running app
 bin/ci                   # rubocop, haml-lint and the tests, then the signoff status on HEAD
 bundle exec rubocop      # Lint (config is permissive)
 bundle exec haml-lint app/views
-bin/deploy               # git push origin main && kamal deploy
+bin/deploy               # Pushes main if GitHub lacks it, then deploys with Kamal and records the GitHub deployment
 bin/push-recipe 6 [12 ...] # Copy recipes' instructions from dev to production (backs up to tmp/backups)
 bin/prod-read 'puts Recipe.count' # Read-only Ruby against production (query_only pragma)
 kamal logs               # Production logs (alias in config/deploy.yml; follows, so pipe to head)
