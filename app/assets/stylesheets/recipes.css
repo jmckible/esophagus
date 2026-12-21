@@ -908,6 +908,11 @@
   margin-top: var(--space-lg);
 }
 
+.import-paste-field {
+  margin-top: var(--space-md);
+  margin-bottom: 0;
+}
+
 .import-paste .btn {
   margin-top: var(--space-md);
 }
