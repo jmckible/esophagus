@@ -1,21 +1,21 @@
+/* iOS 26 blurs the top of an installed app unless WebKit finds a fixed,
+   full-width box with a background colour there, over 10px tall and with no
+   opacity or backdrop-filter. It reads the colour from the style, so this one
+   paints nothing: the clip is to its text, and it has to stay empty. */
+.top-edge {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 12px;
+  z-index: 1001;
+  background-color: var(--bg-surface);
+  -webkit-background-clip: text;
+  background-clip: text;
+  pointer-events: none;
+}
+
 /* Nav */
 
-/* iOS 26 blurs the top 40px or so of an installed web app's page, at rest as
-   well as on scroll, so what sits or sticks at the top starts below that. */
-:root {
-  --top-inset: 0px;
-}
-
-@supports (-webkit-touch-callout: none) {
-  @media (display-mode: standalone) {
-    :root {
-      --top-inset: var(--space-xl);
-    }
-  }
-}
-
 .nav {
-  padding-top: var(--top-inset);
   background-color: var(--bg-surface);
   border-bottom: 1px solid var(--border);
 }
