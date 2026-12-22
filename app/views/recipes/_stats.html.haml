@@ -7,7 +7,7 @@
   %dd
     - if last
       = last.strftime('%b %-d, %Y')
-      %small= "#{(Time.zone.today - last).to_i} days ago"
+      %small= time_since_in_words(last)
     - else
       %span.recipe-stat-none Never
 .recipe-stat
