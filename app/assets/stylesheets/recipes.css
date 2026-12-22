@@ -432,7 +432,6 @@
 }
 
 .recipe-stat small {
-  margin-left: 4px;
   white-space: nowrap;
   font-size: var(--fs-md);
   font-weight: var(--weight-normal);

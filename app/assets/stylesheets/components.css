@@ -220,6 +220,22 @@ input[type="month"].form-control {
   font-size: var(--fs-md);
 }
 
+/* iOS adds padding and border to a native date or time field's width, so a
+   full-width one overflows, and it centres the value across but not down. */
+@supports (-webkit-touch-callout: none) {
+  input:is([type="date"], [type="month"], [type="time"]).form-control {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    appearance: none;
+  }
+
+  .form-control::-webkit-date-and-time-value {
+    margin: 0;
+    text-align: left;
+  }
+}
+
 .form-help {
   display: block;
   margin-top: 6px;

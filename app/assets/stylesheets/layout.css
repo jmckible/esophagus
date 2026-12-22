@@ -73,7 +73,7 @@
 @media (width < 768px) {
   .nav-inner {
     min-height: 56px;
-    padding: var(--space-xs) var(--space-sm) var(--space-xs) var(--space-md);
+    padding: var(--space-xs) 10px;
     gap: var(--space-xs);
   }
 
@@ -88,7 +88,7 @@
   }
 
   .nav-new {
-    width: 40px;
+    width: 44px;
     padding: 0;
   }
 
@@ -105,10 +105,10 @@
 @media (width < 420px) {
   .wordmark {
     display: grid;
-    place-items: center;
+    place-content: center;
     width: 36px;
     height: 36px;
-    margin-right: 0;
+    margin-right: var(--space-xs);
     border-radius: var(--radius-lg);
     background: var(--accent);
     color: var(--on-accent);
