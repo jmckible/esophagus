@@ -28,7 +28,7 @@ module Authentication
     elsif json_request?
       unauthorized
     else
-      redirect_to login_url
+      request_login
     end
   end
 
@@ -57,6 +57,11 @@ module Authentication
   # By the body as well as Accept: a Shortcut sends JSON and may accept */*
   def json_request?
     request.format.json? || request.media_type == Mime[:json].to_s
+  end
+
+  # Where a signed-out page request goes; a controller may override it
+  def request_login
+    redirect_to login_url
   end
 
   def token_authenticated?
