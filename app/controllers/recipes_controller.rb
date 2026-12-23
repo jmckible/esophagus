@@ -86,4 +86,16 @@ class RecipesController < ApplicationController
     permitted
   end
 
+  private
+
+  # A shared /r link opens the public page. A trial has none, and gets the
+  # same login redirect as an id that doesn't exist.
+  def request_login
+    if action_name == 'show' && recipe = Recipe.kept.find_by(id: params[:id])
+      redirect_to public_recipe_url(recipe)
+    else
+      super
+    end
+  end
+
 end
