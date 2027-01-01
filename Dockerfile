@@ -18,7 +18,7 @@ RUN gem update --system --no-document && \
 FROM base AS build
 
 RUN apt-get update -qq && \
-    apt-get install --no-install-recommends -y build-essential git libvips libyaml-dev
+    apt-get install --no-install-recommends -y build-essential git libssl-dev libvips libyaml-dev
 
 COPY --link Gemfile Gemfile.lock ./
 RUN bundle install && \
